@@ -112,6 +112,25 @@ class TestReproInPages:
         assert "复现命令" in html
         assert "bash reproduce.sh c1" in html
 
+    def test_run_page_shows_server_deploy_commands(self, client, tmp_path):
+        manifest = _write_run(tmp_path / "run", repro_cmd="bash reproduce.sh c1")
+        manifest["config"]["deploy"] = {
+            "docker_cmd": "docker run -itd --name c image",
+            "env": {"VLLM_DLC_INDEX_TOPK": "256"},
+            "serve_cmd": "vllm serve m -tp 8",
+            "extra_cmds": [{"title": "ray head", "cmd": "ray start --head"}],
+        }
+        report = import_runs(tmp_path / "run", manifest)
+        run_id = report["runs"][0]["run_id"]
+        html = client.get(f"/runs/{run_id}").text
+        assert "服务端启动" in html
+        assert "客户端压测" in html
+        assert "docker run -itd --name c image" in html
+        assert "export VLLM_DLC_INDEX_TOPK=256" in html
+        assert "vllm serve m -tp 8" in html
+        assert "ray start --head" in html
+        assert "bash reproduce.sh c1" in html
+
     def test_suite_compare_has_repro_row(self, client, tmp_path):
         import_runs(tmp_path / "run", _write_run(tmp_path / "run"))
         with get_db() as conn:

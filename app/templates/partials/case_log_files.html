@@ -7,7 +7,7 @@
     {% if log.missing %}
     <p class="muted small">产物文件缺失，无法读取内容。</p>
     {% else %}
-    <pre class="case-log-content">{{ log.content }}</pre>
+    <pre class="case-log-content{% if log.has_ansi %} ansi-log{% endif %}">{{ log.content_html | safe }}</pre>
     <p class="muted small">可拖动窗口右下角调整高度。{% if log.truncated %}仅展示前 {{ preview_limit_kb }} KB，完整内容请下载。{% endif %}</p>
     {% endif %}
   </details>

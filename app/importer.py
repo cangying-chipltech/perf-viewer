@@ -205,6 +205,68 @@ def _add_case_logs(run: NormalizedRun, case_manifest: dict) -> None:
                 kind=kind_of_suffix(rel.suffix), path=str(rel), title=title))
 
 
+def _merge_duplicate_run(conn, batch_dir: Path, root: Path, run_id: int,
+                         run: NormalizedRun, manifest: dict, seen: set,
+                         report: dict) -> int:
+    """重复导入时把新的复现命令和日志合并到已存在的 run，不新建 run。"""
+    row = conn.execute("SELECT manifest FROM run WHERE id = ?", (run_id,)).fetchone()
+    if row is None:
+        return 0
+    try:
+        stored = json.loads(row["manifest"] or "{}")
+    except json.JSONDecodeError:
+        stored = {}
+    if not isinstance(stored, dict):
+        stored = {}
+
+    case_repro: dict[str, str] = {}
+    for case in run.cases:
+        if isinstance(case.repro_cmd, str) and case.repro_cmd.strip():
+            case_repro[case.case_key] = redact_cmd(case.repro_cmd.strip())
+    case_manifest = manifest.get("cases") if isinstance(manifest.get("cases"), dict) else {}
+    for key, decl in case_manifest.items():
+        if (isinstance(decl, dict) and isinstance(decl.get("repro_cmd"), str)
+                and decl["repro_cmd"].strip()):
+            case_repro[str(key)] = redact_cmd(decl["repro_cmd"].strip())
+    if case_repro:
+        existing_repro = stored.get("case_repro")
+        if not isinstance(existing_repro, dict):
+            existing_repro = {}
+        existing_repro.update(case_repro)
+        stored["case_repro"] = existing_repro
+        imported = stored.get("import_manifest")
+        if not isinstance(imported, dict):
+            imported = {}
+            stored["import_manifest"] = imported
+        imported_cases = imported.get("cases")
+        if not isinstance(imported_cases, dict):
+            imported_cases = {}
+            imported["cases"] = imported_cases
+        for key, cmd in case_repro.items():
+            item = imported_cases.get(key)
+            if not isinstance(item, dict):
+                item = {}
+            item["repro_cmd"] = cmd
+            imported_cases[key] = item
+
+    _add_case_logs(run, case_manifest)
+    existing_titles = {r["title"] for r in conn.execute(
+        "SELECT title FROM artifact WHERE run_id = ?", (run_id,)).fetchall()}
+    stored_count = 0
+    for art in run.artifacts:
+        if art.title in existing_titles:
+            continue
+        res = _store_artifact(conn, batch_dir, root, art.path, art.kind, art.title,
+                              run_id, None, seen)
+        if res and res.get("status") == "stored":
+            stored_count += 1
+            existing_titles.add(art.title)
+            report["artifacts"].append(res)
+    conn.execute("UPDATE run SET manifest = ? WHERE id = ?",
+                 (json.dumps(stored, ensure_ascii=False), run_id))
+    return stored_count
+
+
 def _store_artifact(conn, batch_dir: Path, root: Path, rel: str, kind: str, title: str,
                     run_id: int | None, scenario_id: int | None, seen: set) -> dict | None:
     rel_path = safe_rel_path(rel)
@@ -307,8 +369,14 @@ def import_runs(root: Path, manifest: dict, source: str = "", dry_run: bool = Fa
                     (model["id"], suite["id"], scenario_id, sig),
                 ).fetchone()
                 if dup is not None:
+                    merged = 0
+                    if not dry_run:
+                        merged = _merge_duplicate_run(
+                            conn, batch_dir, root, dup["id"], run, manifest, seen_files, report)
                     conn.execute("RELEASE SAVEPOINT run_sp")
                     entry.update({"status": "duplicate", "existing_run_id": dup["id"]})
+                    if merged:
+                        entry["merged_artifacts"] = merged
                     report["runs"].append(entry)
                     status = "partial" if status == "ok" else status
                     continue

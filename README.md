@@ -35,6 +35,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 | `PERF_VIEWER_MAX_UPLOAD_MB` | `512` | 单次导入上传总量上限 |
 | `PERF_VIEWER_BASE_URL` | `http://127.0.0.1:8600` | CLI 目标服务地址 |
 | `PERF_VIEWER_SKILLS_DIR` | `.kilo/skills` | 技能查询/下载目录 |
+| `PERF_VIEWER_CLIENT_PACKAGE_DIR` | `dist/perf-viewer-import-offline` | 客户端离线包目录（下载接口现场打包，保留可执行位） |
 
 数据布局：`data/perf_viewer.sqlite3`（WAL）、`data/artifacts/<batch_id>/<相对路径>`。
 
@@ -45,7 +46,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 - **自定义对比场景**：`source_scenario_ids` 指向同模型的其他场景，对比时合并这些场景的 run（递归展开、去重）；`config_ids` 可限定参与对比的配置（空列表=全部，配置必须同模型）。run 仍只归属一个普通场景，因此同一配置可在多个场景出现。来源场景的 suite 会自动并入。
 - **测试集合** `suite`：命名 case 矩阵，可被多场景复用；`test_case` 含 params/weight。
 - **配置集** `config_set`：名称 + 参数 JSON，按**配置身份指纹(sha256)** 去重自动新建，可人工合并/重命名。
-  身份 = 归一化参数 ∪ serve 命令里实际生效的 flag（`api_key`/`token` 等敏感 flag 除外）∪ 模型环境变量 ∪ docker 启动命令，因此声明参数相同但 serve 命令/镜像/环境不同的两次部署不会静默合并，也不会覆盖彼此的部署记录；配置集的部署信息 `deploy` 只描述它自己的 run。
+  身份 = 归一化参数 ∪ serve 命令里实际生效的 flag（`api_key`/`token` 等敏感 flag 除外）∪ 模型环境变量 ∪ docker 启动命令（镜像引用按 `name:tag` 归一，**忽略 registry/namespace** 与 `_with_ray` 后缀）。因此声明参数相同但 serve 命令/容器参数/环境不同的两次部署不会静默合并，也不会覆盖彼此的部署记录；同一镜像从不同仓库拉取视为同一配置，不会拆成两份。配置集的部署信息 `deploy` 只描述它自己的 run。
 - **节点** `node`：hostname/IP 标签。
 - **运行** `run`：模型×配置×节点×suite 的一次压测；`valid`/`excluded` 控制是否参与对比。
 - **case 结果** `case_result`：run 内逐 case 的归一化指标。
@@ -169,6 +170,17 @@ GET /api/skill/package?name=<name>      # 下载 zip（响应头 X-Checksum-SHA2
 
 `PERF_VIEWER_SKILLS_DIR` 可覆盖技能目录，默认 `.kilo/skills`。
 
+### 客户端离线包
+
+导入用的最小离线包（`perf-viewer-import` CLI + `import_kit.py` + 内置 PyYAML，无需 pip/仓库）由服务直接提供：
+
+```bash
+GET /api/client-package           # 元信息：download / size / sha256 / 文件清单
+GET /api/client-package/download  # 下载 zip（保留可执行位）
+```
+
+包目录默认 `dist/perf-viewer-import-offline/`，可用 `PERF_VIEWER_CLIENT_PACKAGE_DIR` 指向其它路径。
+
 
 ### CLI
 
@@ -218,8 +230,8 @@ docker run -d --name perf-viewer -p 8600:8600 \
 - `/` 模型列表卡片（场景数、run 数、最近更新、各场景最佳配置摘要）。
 - `/models/{name}` 模型页：**只展示交付场景**卡片（场景名/描述/suite/当前最佳配置）。
 - `/models/{name}/scenarios/{id}` 场景页：**只展示最佳配置交付信息**——最佳配置标识 + 部署信息（Docker 启动命令 / 模型环境变量 export 文本 / 模型启动命令 / 额外启动命令如 tp16 两容器 ray start，均可一键复制）+ 当前最佳数据（最佳值/范围/n/覆盖节点，数据不完整的 case 不展示，每个 case 可展开各节点执行记录，同节点多条记录可再展开）+ 下钻对比链接（参数与部署对比在对比页）。
-- `/models/{name}/scenarios/{id}/compare` 下钻对比页：**参数对比**（配置声明参数 ∪ serve 命令解析参数 ∪ Docker 容器启动参数 ∪ 模型环境变量，逐项一行并标注来源；默认只展示差异项，可切「全部参数」；配置多时可勾选参与对比的配置）、**部署信息对比**（Docker/env/serve/额外命令默认折叠，如 tp16 两容器 ray start）、「为什么是最佳 · 评分依据」逐对手/逐 case/逐指标下钻（同节点逐节点胜负、跨节点校正胜负与置信度、最优值对比、metric_score/weight、来源 run，以及节点倍率/配对证据表）、case×配置对比表（同节点/跨节点校正/最优值三模式 tab + 单元格下钻）、ECharts 柱状图、最佳配置确认/改判与历史、场景报告 md/png 渲染。
-- `/runs/{id}` run 详情：case 指标表（每个 case 可展开 `stdout.log` / `stderr.log` / `console.log` 并下载）、manifest、有效性/剔除、产物（md 渲染 HTML、png 内联、csv/log/json 下载）。
+- `/models/{name}/scenarios/{id}/compare` 下钻对比页：**参数对比**（配置声明参数 ∪ serve 命令解析参数 ∪ Docker 容器启动参数 ∪ 模型环境变量，逐项一行并标注来源；镜像按 `name:tag` 归一，忽略 registry/namespace 差异；默认只展示差异项，可切「全部参数」；配置多时可勾选参与对比的配置）、**部署信息对比**（Docker/env/serve/额外命令默认折叠，如 tp16 两容器 ray start）、「为什么是最佳 · 评分依据」逐对手/逐 case/逐指标下钻（同节点逐节点胜负、跨节点校正胜负与置信度、最优值对比、metric_score/weight、来源 run，以及节点倍率/配对证据表）、case×配置对比表（同节点/跨节点校正/最优值三模式 tab + 单元格下钻）、点击 PK 记录联动下方参数与部署对比、ECharts 柱状图、最佳配置确认/改判与历史、场景报告 md/png 渲染。
+- `/runs/{id}` run 详情：case 指标表（每个 case 可展开 `stdout.log` / `stderr.log` / `console.log` 并下载）、**复现命令**（先展示该 run 配置的服务端启动命令：Docker 启动 / 模型环境变量 / serve 命令 / 额外启动命令，均可一键复制；再展示每个 case 的客户端压测命令）、manifest、有效性/剔除、产物（md 渲染 HTML、png 内联、csv/log/json 下载；日志中的 ANSI 颜色/样式会渲染，光标控制等转义被丢弃）。
 - `/catalog` 目录编辑：场景/suite/case/模型/节点增改、**配置集重命名/备注/部署信息编辑与合并**、metric weights、ε、w_same/w_adj/w_best、node_evidence_full。
 
 htmx/ECharts 已 vendor 到 `app/static/vendor/`；若 ECharts 缺失，图表降级为提示，表格不受影响。

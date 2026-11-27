@@ -391,6 +391,28 @@ class TestScenarioPageDeploy:
         assert "case-console-log-link" not in scenario
         assert "C1 OUT" not in scenario and "C2 ERR" not in scenario
 
+    def test_run_page_renders_ansi_case_logs(self, client):
+        with get_db() as conn:
+            model, suite, cases = make_catalog(
+                conn, suite_key="ansi-logs", case_keys=("c1",))
+            run_id, _cfg = make_run(conn, model, suite, cases, "cfg", {"x": 1},
+                                    "node-a", [{"e2e_mean_s": 1.0}])
+            rel = Path("logs") / "c1" / "stdout.log"
+            path = config.ARTIFACTS_DIR / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\x1b[1;97m3\x1b[0m\x1b[38;5;39m───\x1b[0m done\n",
+                            encoding="utf-8")
+            conn.execute(
+                "INSERT INTO artifact(run_id, scenario_id, kind, rel_path, title)"
+                " VALUES(?,?,?,?,?)",
+                (run_id, None, "log", str(rel), "c1/stdout.log"))
+
+        html = client.get(f"/runs/{run_id}").text
+        assert "ansi-log" in html
+        assert "\x1b[" not in html
+        assert "color:#00afff" in html
+        assert "───" in html
+
     def test_single_config_kept_simple(self, client, tmp_path):
         with get_db() as conn:
             model = resolve_model(conn, "cltech/glm53")
@@ -452,6 +474,101 @@ class TestScenarioPageDeploy:
         deploy_sec = html[html.index("部署信息对比"):html.index("最佳配置确认")]
         assert "image1024" in deploy_sec
         assert "image2048" not in deploy_sec
+
+    def test_pk_click_filters_params_to_pair(self, client, tmp_path):
+        sid = self._setup(tmp_path)
+        with get_db() as conn:
+            model = resolve_model(conn, "cltech/glm53")
+            suite = dict(conn.execute(
+                "SELECT * FROM suite WHERE key = '1m-prefill'").fetchone())
+            cases = [dict(r) for r in conn.execute(
+                "SELECT * FROM test_case WHERE suite_id = ? ORDER BY id",
+                (suite["id"],)).fetchall()]
+            make_run(conn, model, suite, cases, "lpt4096",
+                     {"long_prefill_token_threshold": 4096, "tensor_parallel_size": 16},
+                     "node-extra", [{"e2e_mean_s": 3.0}] * len(cases),
+                     scenario_id=sid)
+            ids = {r["name"]: r["id"] for r in
+                   conn.execute("SELECT id, name FROM config_set").fetchall()}
+        a, b = ids["lpt1024"], ids["lpt2048"]
+        html = client.get(f"/models/cltech/glm53/scenarios/{sid}/compare").text
+        assert f'data-pk-configs="{a},{b}"' in html
+        assert f'data-params-url="/partials/scenarios/{sid}/params"' in html
+
+        resp = client.get(
+            f"/partials/scenarios/{sid}/params?configs={a}&configs={b}&diff=0")
+        assert resp.status_code == 200
+        body = resp.text
+        assert "lpt1024" in body and "lpt2048" in body
+        matrix = body[body.index("params-matrix"):]
+        assert "lpt4096" not in matrix
+
+    def test_registry_only_difference_is_one_config(self, client, conn):
+        from app.entities import config_identity, register_config, register_node
+        model, suite, cases = make_catalog(conn, "reg/model", "s1", ("c1",))
+        sid = make_scenario(conn, model, suite, name="registry")
+        node = register_node(conn, "node-1")
+        params = {"tensor_parallel_size": 8, "image": "vllm_glm:20261111_base1102"}
+        cfgs = []
+        deploys = []
+        for registry in ("hangzhou-office-harbor.infraai.top", "fast-cr.infraai.top"):
+            deploy = {
+                "docker_cmd": ("docker run -itd --name c --net=host --shm-size 256G "
+                               f"{registry}/qingting/vllm_glm:20261111_base1102"),
+                "serve_cmd": "vllm serve /m -tp 8 --block-size 256",
+                "env": {"VLLM_DLC_INDEX_TOPK": "256"},
+            }
+            deploys.append(deploy)
+            cfg, _ = register_config(conn, model["id"], f"reg-{registry.split('.')[0]}",
+                                     params, deploy=deploy)
+            cfgs.append(cfg)
+            run_id = conn.execute(
+                "INSERT INTO run(model_id, config_id, node_id, suite_id, backend, valid,"
+                " excluded, manifest, scenario_id) VALUES(?,?,?,?,?,1,0,'{}',?)",
+                (model["id"], cfg["id"], node["id"], suite["id"], "test", sid)).lastrowid
+            conn.execute(
+                "INSERT INTO case_result(run_id, case_id, n_measured, err_count, metrics)"
+                " VALUES(?,?,1,0,?)",
+                (run_id, cases[0]["id"], json.dumps({"e2e_mean_s": 1.0})))
+        conn.commit()
+        assert cfgs[0]["id"] == cfgs[1]["id"]
+        assert conn.execute("SELECT COUNT(*) n FROM config_set").fetchone()["n"] == 1
+        assert (config_identity(params, deploys[0])[0]
+                == config_identity(params, deploys[1])[0])
+
+    def test_legacy_registry_fingerprint_reused(self, conn):
+        from app.entities import normalize_deploy, register_config
+        model = resolve_model(conn, "m/x")
+        params = {"tensor_parallel_size": 8}
+        deploy = normalize_deploy({
+            "docker_cmd": ("docker run -itd --name c reg-a.infraai.top/q/vllm:tag"),
+            "serve_cmd": "vllm serve /m -tp 8",
+            "env": {"VLLM_DLC_INDEX_TOPK": "256"},
+        })
+        conn.execute(
+            "INSERT INTO config_set(model_id, name, params, fingerprint, deploy)"
+            " VALUES(?,?,?,?,?)",
+            (model["id"], "legacy", json.dumps(params), "legacy-fingerprint",
+             json.dumps(deploy)))
+        incoming = dict(deploy, docker_cmd="docker run -itd --name c reg-b.infraai.top/q/vllm:tag")
+        cfg, created = register_config(conn, model["id"], "c", params, deploy=incoming)
+        assert not created
+        assert cfg["fingerprint"] == "legacy-fingerprint"
+        assert conn.execute("SELECT COUNT(*) n FROM config_set").fetchone()["n"] == 1
+
+    def test_material_container_change_still_splits(self, conn):
+        from app.entities import register_config
+        model = resolve_model(conn, "m/x")
+        params = {"tensor_parallel_size": 8}
+        base = {"serve_cmd": "vllm serve /m -tp 8", "env": {"A": "1"}}
+        c1, created1 = register_config(
+            conn, model["id"], "c", params,
+            deploy=dict(base, docker_cmd="docker run -itd --shm-size 256G reg.io/q/vllm:tag"))
+        c2, created2 = register_config(
+            conn, model["id"], "c", params,
+            deploy=dict(base, docker_cmd="docker run -itd --shm-size 128G reg.io/q/vllm:tag"))
+        assert created1 and created2
+        assert c1["id"] != c2["id"]
 
     def test_compare_scoped_to_scenario_configs(self, client, tmp_path):
         sid = self._setup(tmp_path)

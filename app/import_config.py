@@ -29,7 +29,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -413,6 +413,10 @@ def _case_input(tool: str, group: dict, result_dir: Path | None) -> tuple[str, d
 
 
 LOG_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+VLLM_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$")
+VLLM_LOG_TIME_RE = re.compile(
+    r"^(?:TRACE|DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})"
+)
 
 
 def _log_times(path: Path, timezone: str) -> tuple[str | None, str | None]:
@@ -432,24 +436,90 @@ def _log_times(path: Path, timezone: str) -> tuple[str | None, str | None]:
     return first, last
 
 
-def _read_client_command(command_dir: Path | None, case_key: str) -> str:
-    if command_dir is None:
-        return ""
-    safe = _safe_key(case_key)
-    candidates = [
-        command_dir / f"{case_key}.sh",
-        command_dir / f"{case_key}.txt",
-        command_dir / safe / "command.sh",
-        command_dir / "commands" / f"{case_key}.sh",
-        command_dir / "commands" / f"{case_key}.txt",
-    ]
-    for path in candidates:
+def _tz_suffix(value: str) -> str:
+    if (value or "").upper() == "Z":
+        return "+00:00"
+    return value if re.match(r"^[+-]\d{2}:\d{2}$", value or "") else "+00:00"
+
+
+def _vllm_bench_times(input_path: str, log_timezone: str) -> tuple[str | None, str | None]:
+    """从 vLLM benchmark_serving 结果和 stdout.log 推导起止时间（UTC）。"""
+    path = Path(input_path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, json.JSONDecodeError):
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    date_match = VLLM_DATE_RE.match(str(data.get("date") or ""))
+    if not date_match:
+        return None, None
+
+    tz = _tz_suffix(log_timezone)
+    year, month, day, hour, minute, second = map(int, date_match.groups())
+    raw_end = datetime(year, month, day, hour, minute, second)
+    end_dt = datetime.fromisoformat(raw_end.isoformat() + tz).astimezone(timezone.utc)
+
+    start_dt = None
+    try:
+        lines = (path.parent / "stdout.log").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        match = VLLM_LOG_TIME_RE.match(line.strip())
+        if not match:
+            continue
+        log_month, log_day, log_hour, log_minute, log_second = map(int, match.groups())
+        candidate = datetime(year, log_month, log_day, log_hour, log_minute, log_second)
+        if candidate - raw_end > timedelta(days=180):
+            candidate = candidate.replace(year=year - 1)
+        start_dt = datetime.fromisoformat(candidate.isoformat() + tz).astimezone(timezone.utc)
+        break
+
+    if start_dt is None:
+        duration = data.get("duration")
+        if isinstance(duration, (int, float)) and duration >= 0:
+            start_dt = end_dt - timedelta(seconds=float(duration))
+    return (
+        start_dt.isoformat() if start_dt else None,
+        end_dt.isoformat(),
+    )
+
+
+def _read_script(paths: list[Path]) -> str:
+    for path in paths:
         if path.is_file():
             try:
                 return path.read_text(encoding="utf-8").strip()
             except OSError:
                 continue
     return ""
+
+
+def _read_client_command(command_dir: Path | None, case_key: str,
+                         warmup_command: str | None = None) -> str:
+    if command_dir is None:
+        return ""
+    safe = _safe_key(case_key)
+    main = _read_script([
+        command_dir / f"{case_key}.sh",
+        command_dir / f"{case_key}.txt",
+        command_dir / safe / "command.sh",
+        command_dir / "commands" / f"{case_key}.sh",
+        command_dir / "commands" / f"{case_key}.txt",
+    ])
+    warmup = _read_script([
+        command_dir / f"{case_key}.warmup.sh",
+        command_dir / f"{case_key}.warmup.txt",
+        command_dir / safe / "warmup.sh",
+        command_dir / "commands" / f"{case_key}.warmup.sh",
+        command_dir / "commands" / f"{case_key}.warmup.txt",
+    ]) or (warmup_command or "").strip()
+    if not main:
+        return warmup
+    if not warmup:
+        return main
+    return f"# warmup（预热）\n{warmup}\n\n# measured（正式测量）\n{main}"
 
 
 def _default_worker(server: dict, docker_cmd: str, node: str) -> str:
@@ -468,6 +538,10 @@ def _resolve_times(group: dict, input_path: str, result_dir: Path | None, case_k
             inferred_start, inferred_end = _log_times(log, log_timezone)
             started = started or inferred_start
             ended = ended or inferred_end
+    if not started or not ended:
+        vllm_start, vllm_end = _vllm_bench_times(input_path, log_timezone)
+        started = started or vllm_start
+        ended = ended or vllm_end
     return started, ended
 
 
@@ -592,7 +666,7 @@ def _include_environment(out: Path, includes: list) -> None:
     )
 
 
-def _find_client_log(input_path: str, result_dir: Path | None, case_key: str) -> Path | None:
+def _find_case_log(name: str, input_path: str, result_dir: Path | None, case_key: str) -> Path | None:
     roots: list[Path] = []
     if result_dir and case_key:
         candidate = result_dir / case_key
@@ -602,21 +676,38 @@ def _find_client_log(input_path: str, result_dir: Path | None, case_key: str) ->
     if parent.is_dir() and parent not in roots:
         roots.append(parent)
     for root in roots:
-        matches = sorted(root.glob("**/benchmark.log"))
+        matches = sorted(root.glob(f"**/{name}"))
         if matches:
             return matches[0]
     return None
 
 
+def _find_client_log(input_path: str, result_dir: Path | None, case_key: str) -> Path | None:
+    return _find_case_log("benchmark.log", input_path, result_dir, case_key)
+
+
 def _copy_client_log(part_out: Path, input_path: str, result_dir: Path | None,
-                     case_key: str) -> None:
-    """保留测试端的 benchmark.log（EvalScope 的客户端主日志）。"""
+                     case_key: str, declared: bool = False) -> None:
+    """优先归档 benchmark.log；缺失时按需回退 stdout.log / stderr.log。
+
+    cases 显式声明日志文件（stdout_log/stderr_log/console_log）时不做事后回退，
+    由 cases 的配置决定复制哪些文件。
+    """
     source = _find_client_log(input_path, result_dir, case_key)
-    if source is None:
+    if source is not None:
+        dest = part_out / "raw-results" / "benchmark.log"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, dest)
         return
-    dest = part_out / "raw-results" / "benchmark.log"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, dest)
+    if declared:
+        return
+    for name in ("stdout.log", "stderr.log"):
+        source = _find_case_log(name, input_path, result_dir, case_key)
+        if source is None:
+            continue
+        dest = part_out / "raw-results" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, dest)
 
 
 def _time_min(values: list[str | None]) -> str | None:
@@ -982,12 +1073,15 @@ def _run(args) -> int:
                 cases_cfg = cfg.get("cases") if isinstance(cfg.get("cases"), dict) else {}
                 case_meta = cases_cfg.get(case_key) if isinstance(cases_cfg, dict) else {}
                 repro = (group.get("repro_cmd") or (case_meta or {}).get("repro_cmd")
-                         or _read_client_command(command_dir, case_key))
+                         or _read_client_command(command_dir, case_key,
+                                                 _get(group, "warmup", "command")))
                 if repro:
                     case_args += ["--case-repro", f"{case_key}={repro}"]
                 _run_import_kit(script, "evalscope", common, case_args)
                 if archive_client_log:
-                    _copy_client_log(part_out, input_path, result_path, case_key)
+                    declared = any((case_meta or {}).get(f) for f in
+                                   ("stdout_log", "stderr_log", "console_log"))
+                    _copy_client_log(part_out, input_path, result_path, case_key, declared)
                 parts.append({
                     "case_key": case_key,
                     "input": input_path,
@@ -1015,9 +1109,18 @@ def _run(args) -> int:
                     case_args += ["--case-param", f"{key}={json.dumps(value, ensure_ascii=False)}"]
                 if group.get("description"):
                     case_args += ["--description", str(group["description"])]
+                cases_cfg = cfg.get("cases") if isinstance(cfg.get("cases"), dict) else {}
+                case_meta = cases_cfg.get(case_key) or {}
+                repro = (group.get("repro_cmd") or case_meta.get("repro_cmd")
+                         or _read_client_command(command_dir, case_key,
+                                                 _get(group, "warmup", "command")))
+                if repro:
+                    case_args += ["--case-repro", f"{case_key}={repro}"]
                 _run_import_kit(script, "vllm-bench", common, case_args)
                 if archive_client_log:
-                    _copy_client_log(part_out, input_path, result_path, case_key)
+                    declared = any(case_meta.get(f) for f in
+                                   ("stdout_log", "stderr_log", "console_log"))
+                    _copy_client_log(part_out, input_path, result_path, case_key, declared)
                 parts.append({
                     "case_key": case_key,
                     "input": input_path,

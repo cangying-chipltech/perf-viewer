@@ -276,6 +276,7 @@ pre.case-log-content {
   background: #f0f2f5; border: 1px solid var(--border); border-radius: 6px;
   padding: 8px 10px; font-size: 11.5px;
 }
+pre.case-log-content.ansi-log { background: #10151c; color: #d7dce3; border-color: #2a3038; }
 .case-runs-body { padding: 8px 10px 10px; background: #fafbfc; border-top: 1px solid var(--border); }
 .case-runs-body h6 { margin: 0 0 4px; font-size: 13px; }
 .case-runs-config + .case-runs-config { margin-top: 10px; }

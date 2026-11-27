@@ -2,7 +2,6 @@
 
 import json
 import re
-import shlex
 from pathlib import Path
 from urllib.parse import quote
 
@@ -11,9 +10,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.templating import Jinja2Templates
 
 from . import config
+from .ansi import render_ansi
 from .audit import deploy_audit
 from .db import get_db
-from .entities import normalize_params, parse_serve_flags
+from .entities import (DOCKER_KEY_ORDER, docker_args, normalize_params,
+                       parse_serve_flags)
 from .groups import group_configs
 from .queries import model_detail, model_summaries, run_detail, scenario_detail
 from .repro import resolve_repro
@@ -398,6 +399,7 @@ def build_group_matrix(comp: dict, groups: list[dict],
                     "wins": pk["wins"], "losses": pk["losses"], "ties": pk["ties"],
                     "has_pk": pk["compared_count"] > 0,
                     "top_a": pk["top_a"]["name"], "top_b": pk["top_b"]["name"],
+                    "top_a_id": pk["top_a"]["id"], "top_b_id": pk["top_b"]["id"],
                 })
         rows.append({"group": ga, "cells": cells})
     return {
@@ -715,96 +717,6 @@ def best_data_view(comp: dict, cfg_id: int) -> list[dict]:
     return out
 
 
-_DOCKER_BOOL_FLAGS = {
-    "privileged", "rm", "d", "i", "t", "it", "itd", "tty", "interactive", "init",
-    "detach", "publish_all", "no_healthcheck", "read_only", "oom_kill_disable",
-    "sig_proxy", "help",
-}
-_DOCKER_KEY_ALIASES = {
-    "net": "network", "network": "network", "e": "container_env", "env": "container_env",
-    "v": "mounts", "volume": "mounts", "p": "ports", "publish": "ports",
-    "h": "hostname", "u": "user", "w": "workdir", "m": "memory",
-    "cap_add": "cap_add", "device": "devices", "name": "container_name",
-    "shm_size": "shm_size", "runtime": "runtime", "ipc": "ipc", "pid": "pid",
-}
-_DOCKER_KEY_ORDER = [
-    "container_name", "image", "network", "runtime", "shm_size", "privileged",
-    "ipc", "pid", "ports", "mounts", "container_env", "cap_add", "ulimit",
-]
-
-
-def _docker_canon(key: str) -> str:
-    k = key.lstrip("-").lower().replace("-", "_")
-    return _DOCKER_KEY_ALIASES.get(k, k)
-
-
-def _image_identity(ref: str) -> str:
-    """镜像 identity：去掉 registry/namespace 与 _with_ray 后缀，仅保留 name:tag。"""
-    if not isinstance(ref, str) or not ref.strip():
-        return ref
-    return ref.strip().split("/")[-1].replace("_with_ray", "")
-
-
-def _docker_args(cmd: str) -> dict:
-    """解析 docker run 参数为比较用 dict（重复参数聚合为列表，末位位置参数为镜像）。
-
-    仅用于展示/对比容器启动参数，不参与配置指纹。
-    """
-    if not isinstance(cmd, str) or not cmd.strip():
-        return {}
-    try:
-        tokens = shlex.split(cmd)
-    except ValueError:
-        return {}
-    try:
-        start = tokens.index("run") + 1
-    except ValueError:
-        return {}
-    out: dict = {}
-    positional: list[str] = []
-
-    def _add(key: str, value):
-        key = _docker_canon(key)
-        if key in out:
-            if not isinstance(out[key], list):
-                out[key] = [out[key]]
-            out[key].append(value)
-        else:
-            out[key] = value
-
-    i = start
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok.startswith("--") and "=" in tok:
-            key, value = tok.split("=", 1)
-            _add(key, value)
-        elif tok.startswith("--"):
-            key = _docker_canon(tok)
-            if key in _DOCKER_BOOL_FLAGS:
-                _add(key, True)
-            elif i + 1 < len(tokens):
-                _add(key, tokens[i + 1])
-                i += 1
-            else:
-                _add(key, True)
-        elif tok.startswith("-") and len(tok) > 1:
-            if len(tok) > 2:
-                i += 1
-                continue
-            key = _docker_canon(tok)
-            if key in _DOCKER_BOOL_FLAGS or i + 1 >= len(tokens):
-                _add(key, True)
-            else:
-                _add(key, tokens[i + 1])
-                i += 1
-        else:
-            positional.append(tok)
-        i += 1
-    if positional:
-        out["image"] = _image_identity(positional[-1])
-    return out
-
-
 def _param_map(cfg: dict) -> tuple[dict, list[str]]:
     """配置声明参数 ∪ serve 命令解析参数（声明优先），返回 (map, 键顺序)。"""
     declared = cfg["params"] or {}
@@ -842,12 +754,12 @@ def deploy_compare_view(comp: dict, config_ids: list[int], diff: bool = True) ->
         for key in order:
             if key not in param_order:
                 param_order.append(key)
-        docker = _docker_args(cfg["deploy"].get("docker_cmd") or "")
+        docker = docker_args(cfg["deploy"].get("docker_cmd") or "")
         docker.pop("label", None)
         if (cfg["params"] or {}).get("image"):
             docker.pop("image", None)
         docker_maps[cfg["id"]] = docker
-        for key in _DOCKER_KEY_ORDER + sorted(k for k in docker if k not in _DOCKER_KEY_ORDER):
+        for key in DOCKER_KEY_ORDER + sorted(k for k in docker if k not in DOCKER_KEY_ORDER):
             if key in docker and key not in docker_order:
                 docker_order.append(key)
         env = {k: v for k, v in (cfg["deploy"].get("env") or {}).items()
@@ -877,6 +789,20 @@ def deploy_compare_view(comp: dict, config_ids: list[int], diff: bool = True) ->
         "diff": diff and len(configs) > 1,
         "has_extra_cmds": any(cfg["deploy"].get("extra_cmds") for cfg in configs),
     }
+
+
+def _params_compare_view(conn, ctx: dict, configs, diff: bool) -> dict:
+    """按所选配置构建参数/部署对比；PK 联动时只传该 PK 的双方配置。"""
+    all_ids = ctx["scenario_config_ids"]
+    requested = [cid for cid in (configs or []) if cid in all_ids]
+    selected_ids = requested or all_ids
+    drift = [c for c in deploy_audit(conn, selected_ids)["configs"]
+             if any(item["evidence"] and not item["ok"] for item in c["runs"])]
+    compare = deploy_compare_view(ctx["comp"], selected_ids, diff=diff)
+    compare["selectable"] = ctx["selectable_configs"]
+    compare["selected_ids"] = selected_ids
+    compare["drift"] = drift
+    return compare
 
 
 def _scenario_context(conn, scenario_id: int, suite: int | None,
@@ -981,7 +907,9 @@ def _run_case_logs(conn, run_id: int, case_keys: list[str]) -> dict[str, list[di
                 entry["missing"] = True
             else:
                 entry["truncated"] = len(content) > CONSOLE_LOG_PREVIEW_LIMIT
-                entry["content"] = content[:CONSOLE_LOG_PREVIEW_LIMIT]
+                preview = content[:CONSOLE_LOG_PREVIEW_LIMIT]
+                entry["content"] = preview
+                entry["content_html"], entry["has_ansi"] = render_ansi(preview)
         for key in matched:
             bucket = out.setdefault(key, [])
             if not any(x["rel_path"] == entry["rel_path"] for x in bucket):
@@ -1048,16 +976,7 @@ def page_scenario_compare(request: Request, name: str, scenario_id: int,
         ctx = _scenario_context(conn, scenario_id, suite, mode)
         model = model_detail(conn, name)
         ctx["mode"] = mode
-        all_ids = ctx["scenario_config_ids"]
-        requested = [cid for cid in (configs or []) if cid in all_ids]
-        selected_ids = requested or all_ids
-        drift = [c for c in deploy_audit(conn, selected_ids)["configs"]
-                 if any(item["evidence"] and not item["ok"] for item in c["runs"])]
-    compare = deploy_compare_view(ctx["comp"], selected_ids, diff=bool(diff))
-    compare["selectable"] = ctx["selectable_configs"]
-    compare["selected_ids"] = selected_ids
-    compare["drift"] = drift
-    ctx["compare"] = compare
+        ctx["compare"] = _params_compare_view(conn, ctx, configs, bool(diff))
 
     groups = build_config_groups(ctx["comp"])
     inners = {g["id"]: build_group_inner(ctx["comp"], g) for g in groups}
@@ -1091,6 +1010,18 @@ def page_model(request: Request, name: str):
     if not model:
         raise HTTPException(404, "模型不存在")
     return templates.TemplateResponse(request, "model.html", {"model": model})
+
+
+@router.get("/partials/scenarios/{scenario_id}/params")
+def partial_params(request: Request, scenario_id: int,
+                   configs: list[int] | None = Query(default=None),
+                   diff: int = Query(default=1)):
+    with get_db() as conn:
+        ctx = _scenario_context(conn, scenario_id, None, "same-node")
+        compare = _params_compare_view(conn, ctx, configs, bool(diff))
+    return templates.TemplateResponse(request, "partials/params_compare.html", {
+        "compare": compare,
+    })
 
 
 @router.get("/partials/scenarios/{scenario_id}/comparison")
@@ -1407,7 +1338,9 @@ def page_run(request: Request, run_id: int):
                     except json.JSONDecodeError:
                         pass
                 item["truncated"] = len(content) > CONSOLE_LOG_PREVIEW_LIMIT
-                item["text"] = content[:CONSOLE_LOG_PREVIEW_LIMIT]
+                preview = content[:CONSOLE_LOG_PREVIEW_LIMIT]
+                item["text"] = preview
+                item["text_html"], item["has_ansi"] = render_ansi(preview)
         artifacts_render.append(item)
     manifest_pretty = json.dumps(run["manifest"], ensure_ascii=False, indent=2)
     repro_items = []

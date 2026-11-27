@@ -122,6 +122,7 @@ class GuidellmSuiteAdapter:
                 out_tok=int(out_total) if out_total is not None else None,
                 params=params,
                 description=meta.get("description", ""),
+                repro_cmd=meta.get("repro_cmd") or "",
                 meta={"case_valid": case_valid, "request_totals": totals},
             ))
 

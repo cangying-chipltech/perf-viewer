@@ -74,6 +74,44 @@
 </div>
 
 <h2>复现命令</h2>
+{% set deploy = run.config.deploy if run.config else {} %}
+<h3>服务端启动</h3>
+{% if deploy and (deploy.docker_cmd or deploy.env or deploy.serve_cmd or deploy.extra_cmds) %}
+<p class="muted small">该 run 使用的配置 <span class="mono">{{ run.config.name }}</span> 的服务端部署命令，需先启动服务再执行下方客户端压测命令。</p>
+{% if deploy.docker_cmd %}
+<h4>Docker 启动命令
+  <button type="button" class="copy" data-copy="#run-docker-cmd" data-label="复制">复制</button></h4>
+<pre id="run-docker-cmd" class="cmd">{{ deploy.docker_cmd }}</pre>
+{% endif %}
+{% if deploy.env %}
+<h4>模型环境变量
+  <button type="button" class="copy" data-copy="#run-env-export" data-label="复制 export">复制 export</button></h4>
+<pre id="run-env-export" class="cmd">{% for k, v in deploy.env.items() %}export {{ k }}={{ v }}
+{% endfor %}</pre>
+{% endif %}
+{% if deploy.serve_cmd %}
+<h4>模型启动命令
+  <button type="button" class="copy" data-copy="#run-serve-cmd" data-label="复制">复制</button></h4>
+<pre id="run-serve-cmd" class="cmd">{{ deploy.serve_cmd }}</pre>
+{% endif %}
+{% if deploy.extra_cmds %}
+<h4>额外启动命令</h4>
+{% for item in deploy.extra_cmds %}
+<details class="cmd-details">
+  <summary>{{ item.title or '命令' }}</summary>
+  <p><button type="button" class="copy" data-copy="#run-extra-cmd-{{ loop.index }}" data-label="复制">复制</button></p>
+  <pre id="run-extra-cmd-{{ loop.index }}" class="cmd">{{ item.cmd }}</pre>
+  {% if item.note %}<p class="muted small">{{ item.note }}</p>{% endif %}
+</details>
+{% endfor %}
+{% endif %}
+{% if deploy.source %}<p class="muted small">来源：{{ deploy.source }}</p>{% endif %}
+{% else %}
+<p class="muted small">未录入服务端启动命令。可在<a href="/catalog">目录管理</a>的配置集中补充，
+  或导入时在 manifest 的 <code>config.deploy</code> 提供。</p>
+{% endif %}
+
+<h3>客户端压测</h3>
 {% if repro_items %}
 <p class="muted small">仅展示客户端压测命令（backend + case 参数）；导入时提供了显式命令则优先使用。</p>
 {% for item in repro_items %}
@@ -104,7 +142,7 @@
     {% elif item.text is not none and item.exists %}
       <details class="artifact-md">
         <summary>{{ item.art.title }} <a href="/api/artifacts/{{ item.art.id }}?download=true">下载</a></summary>
-        <pre class="case-log-content">{{ item.text }}</pre>
+        <pre class="case-log-content{% if item.has_ansi %} ansi-log{% endif %}">{{ item.text_html | safe }}</pre>
         {% if item.truncated %}<p class="muted small">仅展示前 {{ preview_limit_kb }} KB，完整内容请下载。</p>{% endif %}
       </details>
     {% else %}

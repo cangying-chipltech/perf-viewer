@@ -53,6 +53,30 @@ class TestCsvImport:
         with get_db() as conn:
             assert conn.execute("SELECT COUNT(*) n FROM run").fetchone()["n"] == 4
 
+    def test_reimport_duplicate_merges_repro_and_logs(self, tmp_path):
+        root = stage(tmp_path, "node_details.csv")
+        import_runs(root, CSV_MANIFEST, source="test")
+        log = root / "logs" / "A_256.log"
+        log.parent.mkdir()
+        log.write_text("log", encoding="utf-8")
+        manifest = json.loads(json.dumps(CSV_MANIFEST))
+        manifest["cases"] = {"A_256": {"repro_cmd": "echo repro",
+                                       "stdout_log": "logs/A_256.log"}}
+        report = import_runs(root, manifest, source="test")
+        assert all(r["status"] == "duplicate" for r in report["runs"])
+        with get_db() as conn:
+            assert conn.execute("SELECT COUNT(*) n FROM run").fetchone()["n"] == 4
+            for row in conn.execute("SELECT manifest FROM run").fetchall():
+                man = json.loads(row["manifest"])
+                assert man["case_repro"]["A_256"] == "echo repro"
+                assert man["import_manifest"]["cases"]["A_256"]["repro_cmd"] == "echo repro"
+            arts = conn.execute("SELECT * FROM artifact WHERE title = ?",
+                                ("A_256/stdout.log",)).fetchall()
+            assert len(arts) == 4
+            for art in arts:
+                assert art["run_id"] is not None
+                assert (config.ARTIFACTS_DIR / art["rel_path"]).is_file()
+
     def test_dry_run_no_persist(self, tmp_path):
         root = stage(tmp_path, "node_details.csv")
         report = import_runs(root, CSV_MANIFEST, source="test", dry_run=True)

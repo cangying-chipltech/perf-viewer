@@ -112,6 +112,120 @@ def serve_params(serve_cmd: Any) -> dict[str, Any]:
     return {k: v for k, v in flags.items() if k not in _SECRET_PARAM_KEYS}
 
 
+DOCKER_BOOL_FLAGS = {
+    "privileged", "rm", "d", "i", "t", "it", "itd", "tty", "interactive", "init",
+    "detach", "publish_all", "no_healthcheck", "read_only", "oom_kill_disable",
+    "sig_proxy", "help",
+}
+DOCKER_KEY_ALIASES = {
+    "net": "network", "network": "network", "e": "container_env", "env": "container_env",
+    "v": "mounts", "volume": "mounts", "p": "ports", "publish": "ports",
+    "h": "hostname", "u": "user", "w": "workdir", "m": "memory",
+    "cap_add": "cap_add", "device": "devices", "name": "container_name",
+    "shm_size": "shm_size", "runtime": "runtime", "ipc": "ipc", "pid": "pid",
+}
+DOCKER_KEY_ORDER = [
+    "container_name", "image", "network", "runtime", "shm_size", "privileged",
+    "ipc", "pid", "ports", "mounts", "container_env", "cap_add", "ulimit",
+]
+
+
+def image_identity(ref: Any) -> Any:
+    """镜像 identity：去掉 registry/namespace 与 _with_ray 后缀，仅保留 name:tag。
+
+    镜像仓库（registry/namespace）只代表获取渠道，不代表配置本身；同一
+    name:tag 从不同仓库拉取不应把配置拆成两份。
+    """
+    if not isinstance(ref, str) or not ref.strip():
+        return ref
+    return ref.strip().split("/")[-1].replace("_with_ray", "")
+
+
+def docker_canon(key: str) -> str:
+    k = key.lstrip("-").lower().replace("-", "_")
+    return DOCKER_KEY_ALIASES.get(k, k)
+
+
+def _parse_docker_run(cmd: Any) -> tuple[dict, str]:
+    """解析 docker run：返回 (参数 dict（image 为原始完整引用）, 镜像原始 token)。"""
+    if not isinstance(cmd, str) or not cmd.strip():
+        return {}, ""
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return {}, ""
+    try:
+        start = tokens.index("run") + 1
+    except ValueError:
+        return {}, ""
+    out: dict = {}
+    positional: list[str] = []
+
+    def _add(key: str, value):
+        key = docker_canon(key)
+        if key in out:
+            if not isinstance(out[key], list):
+                out[key] = [out[key]]
+            out[key].append(value)
+        else:
+            out[key] = value
+
+    i = start
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.startswith("--") and "=" in tok:
+            key, value = tok.split("=", 1)
+            _add(key, value)
+        elif tok.startswith("--"):
+            key = docker_canon(tok)
+            if key in DOCKER_BOOL_FLAGS:
+                _add(key, True)
+            elif i + 1 < len(tokens):
+                _add(key, tokens[i + 1])
+                i += 1
+            else:
+                _add(key, True)
+        elif tok.startswith("-") and len(tok) > 1:
+            if len(tok) > 2:
+                i += 1
+                continue
+            key = docker_canon(tok)
+            if key in DOCKER_BOOL_FLAGS or i + 1 >= len(tokens):
+                _add(key, True)
+            else:
+                _add(key, tokens[i + 1])
+                i += 1
+        else:
+            positional.append(tok)
+        i += 1
+    image = positional[-1] if positional else ""
+    if image:
+        out["image"] = image
+    return out, image
+
+
+def docker_args(cmd: Any) -> dict:
+    """docker run 参数（image 归一为 name:tag，忽略 registry/namespace），供对比展示。"""
+    args, image = _parse_docker_run(cmd)
+    if image:
+        args["image"] = image_identity(image)
+    return args
+
+
+def normalize_docker_image(cmd: Any) -> str:
+    """docker 命令内的镜像引用归一为 name:tag（忽略 registry/namespace 与 _with_ray）。"""
+    text = " ".join(str(cmd or "").split())
+    if not text:
+        return ""
+    _, image = _parse_docker_run(text)
+    if not image:
+        return text
+    idx = text.rfind(image)
+    if idx < 0:
+        return text
+    return text[:idx] + image_identity(image) + text[idx + len(image):]
+
+
 def _identity_env(env: Any) -> dict:
     """Environment variables that carry information; ``***`` means "redacted/unknown"."""
     if not isinstance(env, dict):
@@ -133,7 +247,9 @@ def config_identity(params: Any, deploy: Any = None) -> tuple[str, dict]:
     that is not declared) collide with the previous one. The identity therefore
     merges the declared parameters with the flags parsed from the recorded
     ``deploy.serve_cmd`` and the exported model environment; the serve command
-    wins on conflicts because it is the record of what actually ran.
+    wins on conflicts because it is the record of what actually ran. The docker
+    image is keyed by ``name:tag`` only — pulling the same image from another
+    registry is the same configuration, not a new one.
 
     Returns ``(fingerprint, params_to_store)``. Without a deploy the result is
     identical to ``config_fingerprint``.
@@ -150,7 +266,7 @@ def config_identity(params: Any, deploy: Any = None) -> tuple[str, dict]:
     env = _identity_env(deploy_norm.get("env"))
     if env:
         payload["env"] = env
-    docker = " ".join(str(deploy_norm.get("docker_cmd") or "").split())
+    docker = normalize_docker_image(deploy_norm.get("docker_cmd"))
     if docker:
         payload["docker"] = docker
     if not payload:
@@ -292,7 +408,7 @@ def _deploy_signature(deploy: dict) -> dict:
     return {
         "serve_args": args,
         "serve_flags": flags,
-        "docker_cmd": " ".join(str(deploy.get("docker_cmd") or "").split()),
+        "docker_cmd": normalize_docker_image(deploy.get("docker_cmd")),
         "env": _identity_env(deploy.get("env")),
     }
 
@@ -323,6 +439,32 @@ def _merge_deploy(current: dict, incoming: dict) -> dict:
     return merged
 
 
+def _config_with_identity(conn, model_id: int, fp: str, deploy_norm: dict):
+    """按当前 identity 找回只有镜像仓库不同的历史配置行。
+
+    旧版本把整条 docker 命令（含镜像 registry）计入指纹，同一个配置从不同仓库
+    拉取会留下两条记录。这里用当前规则重算已有配置的身份：命中即视为同一配置，
+    并优先选择原始 deploy（含同一仓库）完全一致的那条，保证重复导入仍落在原行上。
+    """
+    candidates = []
+    for other in conn.execute("SELECT * FROM config_set WHERE model_id = ?",
+                              (model_id,)).fetchall():
+        try:
+            params = json.loads(other["params"] or "{}")
+            deploy = json.loads(other["deploy"] or "{}")
+            same_identity = config_identity(params, deploy)[0] == fp
+        except (ValueError, TypeError, json.JSONDecodeError):
+            continue
+        if same_identity:
+            candidates.append((other, deploy))
+    if not candidates:
+        return None
+    for row, deploy in candidates:
+        if deploy == deploy_norm:
+            return row
+    return candidates[0][0]
+
+
 def register_config(conn, model_id: int, name: str, params: Any, notes: str | None = None,
                     deploy: Any = None):
     """Register a configuration set, keyed by ``config_identity``.
@@ -331,13 +473,16 @@ def register_config(conn, model_id: int, name: str, params: Any, notes: str | No
     with a different deployment record (another serve command, image or model
     environment), the existing row is left untouched and a separate
     configuration is registered. Overwriting it would relabel every run that was
-    imported earlier with a command it never ran.
+    imported earlier with a command it never ran. An image pulled from another
+    registry (same ``name:tag``) is the same configuration.
     """
     deploy_norm = normalize_deploy(deploy) if deploy is not None else {}
     fp, stored = config_identity(params, deploy_norm)
     row = conn.execute(
         "SELECT * FROM config_set WHERE model_id = ? AND fingerprint = ?", (model_id, fp)
     ).fetchone()
+    if row is None:
+        row = _config_with_identity(conn, model_id, fp, deploy_norm)
     if row:
         current = json.loads(row["deploy"] or "{}")
         if deploy_norm and _deploy_signature(current) != _deploy_signature(deploy_norm):

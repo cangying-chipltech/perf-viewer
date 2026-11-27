@@ -26,6 +26,8 @@
           <td class="cell">
             {% if cell %}
             <a href="#" class="pk-cell"
+               data-pk-configs="{{ row.variant.id }},{{ cell.b.id }}"
+               data-params-url="/partials/scenarios/{{ scenario_id }}/params"
                hx-get="/partials/scenarios/{{ scenario_id }}/pk?pk_a={{ row.variant.id }}&pk_b={{ cell.b.id }}"
                hx-target="#pk-detail" hx-swap="outerHTML">
               {% if cell.has_pk %}A胜 {{ cell.wins }} · B胜 {{ cell.losses }} · 平 {{ cell.ties }}

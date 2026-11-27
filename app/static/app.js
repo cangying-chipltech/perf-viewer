@@ -208,6 +208,29 @@
     applyCaseFilter(target);
   });
 
+  document.addEventListener("click", function (e) {
+    const link = e.target.closest(".pk-cell[data-pk-configs]");
+    if (!link || !window.htmx) return;
+    const ids = (link.getAttribute("data-pk-configs") || "").split(",")
+      .map(function (id) { return id.trim(); }).filter(Boolean);
+    const base = link.getAttribute("data-params-url");
+    const target = document.getElementById("params-compare");
+    if (!ids.length || !base || !target) return;
+    const diffEl = target.querySelector('select[name="diff"]');
+    const diff = diffEl ? diffEl.value : "1";
+    const url = base + "?" + ids.map(function (id) {
+      return "configs=" + encodeURIComponent(id);
+    }).join("&") + "&diff=" + encodeURIComponent(diff);
+    window.htmx.ajax("GET", url, { target: "#params-compare", swap: "innerHTML" });
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.delete("configs");
+      ids.forEach(function (id) { u.searchParams.append("configs", id); });
+      u.searchParams.set("diff", diff);
+      history.replaceState(null, "", u.toString());
+    } catch (err) {}
+  });
+
   document.addEventListener("submit", async function (e) {
     const form = e.target.closest("form[data-api]");
     if (!form) return;

@@ -95,6 +95,8 @@
           <td class="cell">
             <a href="#" class="pk-cell"
                title="A Top: {{ cell.top_a }} / B Top: {{ cell.top_b }}"
+               data-pk-configs="{{ cell.top_a_id }},{{ cell.top_b_id }}"
+               data-params-url="/partials/scenarios/{{ scenario.id }}/params"
                hx-get="/partials/scenarios/{{ scenario.id }}/pk_group?ga={{ row.group.id }}&gb={{ cell.group_id }}"
                hx-target="#pk-detail" hx-swap="outerHTML">
               {% if cell.has_pk %}A胜 {{ cell.wins }} · B胜 {{ cell.losses }} · 平 {{ cell.ties }}
@@ -126,88 +128,9 @@
 </div>
 {% endif %}
 
-<h2>参数对比</h2>
-{% if compare.drift %}
-<div class="notice small">
-  <strong>部署记录不一致：</strong>
-  {% for c in compare.drift %}
-    <span class="mono">{{ c.config_name }}</span> 上有 {{ c.runs | selectattr("ok", "false") | selectattr("evidence") | list | length }} 个 run
-    导入时记录的 serve 命令/环境变量与该配置集当前展示的部署不同{% if not loop.last %}；{% endif %}
-  {% endfor %}
-  。这通常来自早期导入覆盖了配置集的部署信息，请以 run 详情里的 manifest 为准，并运行
-  <code>perf-viewer audit</code> 核对。
+<div id="params-compare">
+{% include "partials/params_compare.html" %}
 </div>
-{% endif %}
-<p class="muted small">参数合并自：配置声明、serve 启动命令解析（短参数归一，如 -tp = tensor_parallel_size）、
-  Docker 容器启动参数、模型环境变量。默认只展示所选配置间的差异项；配置较多时可勾选参与对比的配置。</p>
-<form method="get" action="" class="filter-form">
-  <label>展示
-    <select name="diff">
-      <option value="1" {% if compare.diff %}selected{% endif %}>只展示差异项</option>
-      <option value="0" {% if not compare.diff %}selected{% endif %}>全部参数</option>
-    </select>
-  </label>
-  <span class="muted small">对比配置：</span>
-  {% for c in compare.selectable %}
-    <label class="chip"><input type="checkbox" name="configs" value="{{ c.id }}"
-      {% if c.id in compare.selected_ids %}checked{% endif %}> {{ c.name }}</label>
-  {% endfor %}
-  <button type="submit">应用</button>
-</form>
-
-{% if compare.configs %}
-  {% if compare.params %}
-  <div class="table-wrap">
-  <table class="compare-configs params-matrix">
-    <thead><tr><th>来源</th><th>参数</th>{% for c in compare.configs %}
-      <th class="mono">{{ c.name }}</th>{% endfor %}</tr></thead>
-    <tbody>
-    {% for row in compare.params %}
-      <tr><td class="source-cell small muted">{{ row.source }}</td><th class="mono">{{ row.key }}</th>{% for c in compare.configs %}
-        <td class="mono" title="{{ row.val[c.id] | tojson }}">{{ row.val[c.id] | short }}</td>{% endfor %}</tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% elif compare.diff %}
-    <p class="empty">所选配置参数一致（无差异项）。将上方切换为「全部参数」可查看完整参数矩阵。</p>
-  {% else %}
-    <p class="empty">暂无可展示参数。</p>
-  {% endif %}
-{% else %}
-  <p class="empty">暂无可对比配置。</p>
-{% endif %}
-
-<h2>部署信息对比</h2>
-<p class="muted small">命令与环境变量默认折叠，展开查看所选配置的完整部署信息。</p>
-{% if compare.configs %}
-<div class="table-wrap">
-<table class="compare-configs">
-  <thead><tr><th>项目</th>{% for c in compare.configs %}
-    <th class="mono">{{ c.name }}</th>{% endfor %}</tr></thead>
-  <tbody>
-    <tr class="deploy-cmp-row"><th>Docker 启动命令</th>{% for c in compare.configs %}
-      <td>{% if c.deploy.docker_cmd %}<details class="cmd-details"><summary>展开</summary><pre class="cmd">{{ c.deploy.docker_cmd }}</pre></details>{% else %}—{% endif %}</td>{% endfor %}</tr>
-    <tr class="deploy-cmp-row"><th>模型启动命令</th>{% for c in compare.configs %}
-      <td>{% if c.deploy.serve_cmd %}<details class="cmd-details"><summary>展开</summary><pre class="cmd">{{ c.deploy.serve_cmd }}</pre></details>{% else %}—{% endif %}</td>{% endfor %}</tr>
-    <tr class="deploy-cmp-row"><th>模型环境变量</th>{% for c in compare.configs %}
-      <td>{% if c.deploy.env %}<details class="cmd-details"><summary>展开</summary><pre class="cmd">{% for k, v in c.deploy.env.items() %}{{ k }}={{ v }}
-{% endfor %}</pre></details>{% else %}—{% endif %}</td>{% endfor %}</tr>
-    {% if compare.has_extra_cmds %}
-    <tr class="deploy-cmp-row"><th>额外启动命令</th>{% for c in compare.configs %}
-      <td>{% if c.deploy.extra_cmds %}{% for item in c.deploy.extra_cmds %}
-        <details class="cmd-details"><summary>{{ item.title or '命令' }}</summary>
-          <pre class="cmd">{{ item.cmd }}</pre></details>
-      {% endfor %}{% else %}—{% endif %}</td>{% endfor %}</tr>
-    {% endif %}
-    <tr><th>部署来源</th>{% for c in compare.configs %}
-      <td class="small muted">{{ c.deploy.source or '—' }}</td>{% endfor %}</tr>
-  </tbody>
-</table>
-</div>
-{% else %}
-<p class="empty">暂无可对比配置。</p>
-{% endif %}
 
 <h2>最佳配置确认 / 改判</h2>
 <form data-api="/api/scenarios/{{ scenario.id }}/best" data-method="POST">

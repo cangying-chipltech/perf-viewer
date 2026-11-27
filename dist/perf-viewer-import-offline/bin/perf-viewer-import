@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SRC="${BASH_SOURCE[0]}"
+while [ -L "$SRC" ]; do
+  TARGET="$(readlink "$SRC")"
+  case "$TARGET" in
+    /*) SRC="$TARGET" ;;
+    *) SRC="$(dirname "$SRC")/$TARGET" ;;
+  esac
+done
+DIR="$(cd "$(dirname "$SRC")/.." && pwd)"
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$DIR/vendor:$DIR${PYTHONPATH:+:$PYTHONPATH}"
+export PERF_VIEWER_IMPORT_KIT="${PERF_VIEWER_IMPORT_KIT:-$DIR/skill/import_kit.py}"
+exec python3 -m app.import_config "$@"

@@ -12,6 +12,8 @@ from app.import_config import (
     _parse_deploy_dir,
     _parse_serve_params,
     _read_client_command,
+    _resolve_times,
+    _vllm_bench_times,
 )
 
 SERVE = (
@@ -163,3 +165,90 @@ def test_client_command_dir(tmp_path):
         "evalscope perf --model cltech/glm53 --parallel 2"
     )
     assert _read_client_command(command_dir, "missing") == ""
+
+
+def test_vllm_bench_times_from_result_and_stdout(tmp_path):
+    case = tmp_path / "case1"
+    case.mkdir()
+    result = case / "result.json"
+    result.write_text(json.dumps({"date": "20261126-015727", "duration": 262.1}), encoding="utf-8")
+    (case / "stdout.log").write_text("INFO 11-26 01:52:33 [x] start\n", encoding="utf-8")
+
+    start, end = _vllm_bench_times(str(result), "-08:00")
+    assert start == "2026-11-26T09:52:33+00:00"
+    assert end == "2026-11-26T09:57:27+00:00"
+
+    assert _resolve_times({}, str(result), None, "case1", {}, {}, "-08:00") == (start, end)
+    explicit = {"started_at": "A", "ended_at": "B"}
+    assert _resolve_times(explicit, str(result), None, "case1", {}, {}, "-08:00") == ("A", "B")
+
+
+def test_vllm_bench_times_duration_fallback(tmp_path):
+    case = tmp_path / "case1"
+    case.mkdir()
+    result = case / "result.json"
+    result.write_text(json.dumps({"date": "20261126-015727", "duration": 100}), encoding="utf-8")
+
+    start, end = _vllm_bench_times(str(result), "-08:00")
+    assert end == "2026-11-26T09:57:27+00:00"
+    assert start == "2026-11-26T09:55:47+00:00"
+
+
+def test_copy_client_log_falls_back_to_stdout_stderr(tmp_path):
+    result = tmp_path / "result" / "case1"
+    result.mkdir(parents=True)
+    (result / "result.json").write_text("{}", encoding="utf-8")
+    (result / "stdout.log").write_text("out", encoding="utf-8")
+    (result / "stderr.log").write_text("err", encoding="utf-8")
+    part = tmp_path / "part"
+    _copy_client_log(part, str(result / "result.json"), tmp_path / "result", "case1")
+    assert (part / "raw-results" / "stdout.log").read_text(encoding="utf-8") == "out"
+    assert (part / "raw-results" / "stderr.log").read_text(encoding="utf-8") == "err"
+    assert not (part / "raw-results" / "benchmark.log").exists()
+
+
+def test_copy_client_log_declared_skips_stdout_fallback(tmp_path):
+    result = tmp_path / "result" / "case1"
+    result.mkdir(parents=True)
+    (result / "result.json").write_text("{}", encoding="utf-8")
+    (result / "stdout.log").write_text("out", encoding="utf-8")
+    part = tmp_path / "part"
+    _copy_client_log(part, str(result / "result.json"), tmp_path / "result", "case1", True)
+    assert not (part / "raw-results").exists()
+
+
+def test_copy_client_log_keeps_benchmark_log_when_declared(tmp_path):
+    result = tmp_path / "result" / "case1"
+    result.mkdir(parents=True)
+    (result / "result.json").write_text("{}", encoding="utf-8")
+    (result / "benchmark.log").write_text("bench", encoding="utf-8")
+    part = tmp_path / "part"
+    _copy_client_log(part, str(result / "result.json"), tmp_path / "result", "case1", True)
+    assert (part / "raw-results" / "benchmark.log").read_text(encoding="utf-8") == "bench"
+
+
+def test_read_client_command_includes_warmup(tmp_path):
+    cmds = tmp_path / "cmds"
+    cmds.mkdir()
+    (cmds / "case1.sh").write_text("main --number 4\n", encoding="utf-8")
+    (cmds / "case1.warmup.sh").write_text("main --number 1\n", encoding="utf-8")
+    cmd = _read_client_command(cmds, "case1")
+    assert cmd.startswith("# warmup")
+    assert cmd.index("--number 1") < cmd.index("--number 4")
+    assert "# measured" in cmd
+
+
+def test_read_client_command_uses_config_warmup(tmp_path):
+    cmds = tmp_path / "cmds"
+    cmds.mkdir()
+    (cmds / "case1.sh").write_text("main\n", encoding="utf-8")
+    cmd = _read_client_command(cmds, "case1", "warm --number 1")
+    assert "# warmup" in cmd
+    assert cmd.index("warm --number 1") < cmd.index("main")
+
+
+def test_read_client_command_without_warmup(tmp_path):
+    cmds = tmp_path / "cmds"
+    cmds.mkdir()
+    (cmds / "case1.sh").write_text("main\n", encoding="utf-8")
+    assert _read_client_command(cmds, "case1") == "main"

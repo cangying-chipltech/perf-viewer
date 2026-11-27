@@ -12,7 +12,8 @@ FULL_DECODE_ONLY 改成 NONE）但声明参数相同的导入会命中同一个�
 """
 import json
 
-from .entities import _merge_deploy, config_identity, normalize_deploy, serve_params
+from .entities import (_merge_deploy, config_identity, normalize_deploy,
+                       normalize_docker_image, serve_params)
 
 REDACTED = "***"
 
@@ -64,8 +65,8 @@ def _compare(config_deploy: dict, run_deploy: dict) -> dict:
         result["serve_flags_differ"] = [] if config_serve == run_serve else ["serve_cmd"]
     result["env_keys_differ"] = _env_differs(
         config_deploy.get("env") or {}, run_deploy.get("env") or {})
-    config_docker = " ".join(str(config_deploy.get("docker_cmd") or "").split())
-    run_docker = " ".join(str(run_deploy.get("docker_cmd") or "").split())
+    config_docker = normalize_docker_image(config_deploy.get("docker_cmd"))
+    run_docker = normalize_docker_image(run_deploy.get("docker_cmd"))
     result["docker_differs"] = bool(
         config_docker and run_docker and config_docker != run_docker)
     result["ok"] = not (result["serve_flags_differ"] or result["env_keys_differ"]
