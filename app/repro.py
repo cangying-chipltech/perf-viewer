@@ -192,6 +192,10 @@ def resolve_repro(model_name: str, config: dict, run: dict, case: dict,
     explicit = _explicit(manifest, case_key)
     if explicit:
         return explicit
+    imported = _as_dict(manifest.get("import_manifest"))
+    if manifest.get("disable_generated_repro") or imported.get("disable_generated_repro"):
+        return (f"# 未记录客户端复现命令：请在 client.command_dir/{_comment(case_key)}.sh "
+                "中提供")
 
     suite = _comment(suite_key or "")
     node_label = _comment((run.get("node") or {}).get("label")

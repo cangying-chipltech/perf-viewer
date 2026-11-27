@@ -412,6 +412,65 @@ def _case_input(tool: str, group: dict, result_dir: Path | None) -> tuple[str, d
     return "", {}
 
 
+LOG_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+
+
+def _log_times(path: Path, timezone: str) -> tuple[str | None, str | None]:
+    tz = timezone if re.match(r"^(?:[+-]\d{2}:\d{2}|Z)$", timezone or "") else "+00:00"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None, None
+    first = last = None
+    for line in lines:
+        match = LOG_TIME_RE.match(line.strip())
+        if not match:
+            continue
+        value = match.group(1).replace(" ", "T") + tz
+        first = first or value
+        last = value
+    return first, last
+
+
+def _read_client_command(command_dir: Path | None, case_key: str) -> str:
+    if command_dir is None:
+        return ""
+    safe = _safe_key(case_key)
+    candidates = [
+        command_dir / f"{case_key}.sh",
+        command_dir / f"{case_key}.txt",
+        command_dir / safe / "command.sh",
+        command_dir / "commands" / f"{case_key}.sh",
+        command_dir / "commands" / f"{case_key}.txt",
+    ]
+    for path in candidates:
+        if path.is_file():
+            try:
+                return path.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+    return ""
+
+
+def _default_worker(server: dict, docker_cmd: str, node: str) -> str:
+    return str(server.get("worker_label") or node)
+
+
+def _resolve_times(group: dict, input_path: str, result_dir: Path | None, case_key: str,
+                   client: dict, cfg: dict, log_timezone: str) -> tuple[str | None, str | None]:
+    started = (group.get("started_at") or client.get("started_at")
+               or _get(cfg, "run", "started_at"))
+    ended = (group.get("ended_at") or client.get("ended_at")
+             or _get(cfg, "run", "ended_at"))
+    if not started or not ended:
+        log = _find_client_log(input_path, result_dir, case_key)
+        if log:
+            inferred_start, inferred_end = _log_times(log, log_timezone)
+            started = started or inferred_start
+            ended = ended or inferred_end
+    return started, ended
+
+
 def _common_args(
     *,
     out: Path,
@@ -424,6 +483,8 @@ def _common_args(
     worker_label: str,
     suite: str,
     scenario_id: int | None,
+    started_at: str | None,
+    ended_at: str | None,
     docker_cmd: str,
     serve_cmd: str,
     env: dict[str, str],
@@ -445,6 +506,10 @@ def _common_args(
         args += ["--worker-label", worker_label]
     if scenario_id is not None:
         args += ["--scenario-id", str(scenario_id)]
+    if started_at:
+        args += ["--started-at", str(started_at)]
+    if ended_at:
+        args += ["--ended-at", str(ended_at)]
     if docker_cmd:
         args += ["--docker-cmd", docker_cmd]
     if serve_cmd:
@@ -525,6 +590,33 @@ def _include_environment(out: Path, includes: list) -> None:
         ),
         encoding="utf-8",
     )
+
+
+def _find_client_log(input_path: str, result_dir: Path | None, case_key: str) -> Path | None:
+    roots: list[Path] = []
+    if result_dir and case_key:
+        candidate = result_dir / case_key
+        if candidate.is_dir():
+            roots.append(candidate)
+    parent = Path(input_path).parent
+    if parent.is_dir() and parent not in roots:
+        roots.append(parent)
+    for root in roots:
+        matches = sorted(root.glob("**/benchmark.log"))
+        if matches:
+            return matches[0]
+    return None
+
+
+def _copy_client_log(part_out: Path, input_path: str, result_dir: Path | None,
+                     case_key: str) -> None:
+    """保留测试端的 benchmark.log（EvalScope 的客户端主日志）。"""
+    source = _find_client_log(input_path, result_dir, case_key)
+    if source is None:
+        return
+    dest = part_out / "raw-results" / "benchmark.log"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, dest)
 
 
 def _time_min(values: list[str | None]) -> str | None:
@@ -631,6 +723,7 @@ def _merge_parts(
         if command:
             extra.append({"title": f"{key} · warmup", "cmd": command})
 
+    manifest["disable_generated_repro"] = True
     (out / "normalized.json").write_text(
         json.dumps(base, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -760,7 +853,7 @@ def _run(args) -> int:
     node = server.get("node") or _host_from_url(client.get("url"))
     if not node:
         raise ConfigError("server.node 必填（或 client.url 能提供主机名）")
-    worker_label = str(server.get("worker_label") or "")
+    worker_label = _default_worker(server, docker_cmd, node)
     notes = str(server.get("notes") or "")
     archive_raw = bool(_get(cfg, "archive", "raw", default=True))
     out = Path(
@@ -783,6 +876,10 @@ def _run(args) -> int:
         dry_run = True
     if args.apply:
         dry_run = False
+    archive_client_log = bool(_get(cfg, "archive", "client_log", default=True))
+    log_timezone = str(client.get("log_timezone") or "+00:00")
+    command_dir_value = client.get("command_dir") or client.get("repro_dir")
+    command_dir = Path(command_dir_value).expanduser() if command_dir_value else None
 
     if tool == "guidellm":
         for index, group in enumerate(groups):
@@ -824,6 +921,7 @@ def _run(args) -> int:
             "node": node,
             "worker_label": worker_label or None,
             "scenario_id": scenario_id,
+            "disable_generated_repro": True,
         }
         (out / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -862,11 +960,14 @@ def _run(args) -> int:
             if tool_key in {"evalscope", "evalscope-perf"}:
                 input_path, info = _case_input("evalscope", group, result_path)
                 case_key = info["case_key"] or Path(input_path).parent.name
+                started_at, ended_at = _resolve_times(
+                    group, input_path, result_path, case_key, client, cfg, log_timezone)
                 part_out = parts_root / f"{index:02d}-{_safe_key(case_key)}"
                 common = _common_args(
                     out=part_out, model=str(model), aliases=aliases, config_name=config_name,
                     params=params, image=image, node=node, worker_label=worker_label,
-                    suite=suite, scenario_id=scenario_id, docker_cmd=docker_cmd,
+                    suite=suite, scenario_id=scenario_id, started_at=started_at,
+                    ended_at=ended_at, docker_cmd=docker_cmd,
                     serve_cmd=serve_cmd, env=env, extra_cmds=extra_cmds, source=source,
                     notes=notes, archive_raw=archive_raw,
                     deploy_dir=deploy_dir if index == 0 else None,
@@ -878,7 +979,15 @@ def _run(args) -> int:
                     case_args += ["--case-param", f"{key}={json.dumps(value, ensure_ascii=False)}"]
                 if group.get("description"):
                     case_args += ["--description", str(group["description"])]
+                cases_cfg = cfg.get("cases") if isinstance(cfg.get("cases"), dict) else {}
+                case_meta = cases_cfg.get(case_key) if isinstance(cases_cfg, dict) else {}
+                repro = (group.get("repro_cmd") or (case_meta or {}).get("repro_cmd")
+                         or _read_client_command(command_dir, case_key))
+                if repro:
+                    case_args += ["--case-repro", f"{case_key}={repro}"]
                 _run_import_kit(script, "evalscope", common, case_args)
+                if archive_client_log:
+                    _copy_client_log(part_out, input_path, result_path, case_key)
                 parts.append({
                     "case_key": case_key,
                     "input": input_path,
@@ -889,11 +998,14 @@ def _run(args) -> int:
             elif tool_key in {"vllm-bench", "vllm_bench", "benchmark_serving"}:
                 input_path, info = _case_input("vllm-bench", group, result_path)
                 case_key = info["case_key"] or Path(input_path).stem
+                started_at, ended_at = _resolve_times(
+                    group, input_path, result_path, case_key, client, cfg, log_timezone)
                 part_out = parts_root / f"{index:02d}-{_safe_key(case_key)}"
                 common = _common_args(
                     out=part_out, model=str(model), aliases=aliases, config_name=config_name,
                     params=params, image=image, node=node, worker_label=worker_label,
-                    suite=suite, scenario_id=scenario_id, docker_cmd=docker_cmd,
+                    suite=suite, scenario_id=scenario_id, started_at=started_at,
+                    ended_at=ended_at, docker_cmd=docker_cmd,
                     serve_cmd=serve_cmd, env=env, extra_cmds=extra_cmds, source=source,
                     notes=notes, archive_raw=archive_raw,
                     deploy_dir=deploy_dir if index == 0 else None,
@@ -904,6 +1016,8 @@ def _run(args) -> int:
                 if group.get("description"):
                     case_args += ["--description", str(group["description"])]
                 _run_import_kit(script, "vllm-bench", common, case_args)
+                if archive_client_log:
+                    _copy_client_log(part_out, input_path, result_path, case_key)
                 parts.append({
                     "case_key": case_key,
                     "input": input_path,
@@ -917,11 +1031,14 @@ def _run(args) -> int:
                 if not summary or not config_path:
                     raise ConfigError("benchmark-suite 每组需要 summary 和 config")
                 case_key = str(group.get("case_key") or f"benchmark-suite-{index}")
+                started_at, ended_at = _resolve_times(
+                    group, str(summary), result_path, case_key, client, cfg, log_timezone)
                 part_out = parts_root / f"{index:02d}-{_safe_key(case_key)}"
                 common = _common_args(
                     out=part_out, model=str(model), aliases=aliases, config_name=config_name,
                     params=params, image=image, node=node, worker_label=worker_label,
-                    suite=suite, scenario_id=scenario_id, docker_cmd=docker_cmd,
+                    suite=suite, scenario_id=scenario_id, started_at=started_at,
+                    ended_at=ended_at, docker_cmd=docker_cmd,
                     serve_cmd=serve_cmd, env=env, extra_cmds=extra_cmds, source=source,
                     notes=notes, archive_raw=archive_raw,
                     deploy_dir=deploy_dir if index == 0 else None,

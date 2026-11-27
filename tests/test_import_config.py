@@ -4,10 +4,14 @@ from pathlib import Path
 from app.import_config import (
     _auto_config_name,
     _case_groups,
+    _copy_client_log,
+    _default_worker,
     _image_from_docker,
+    _log_times,
     _merge_parts,
     _parse_deploy_dir,
     _parse_serve_params,
+    _read_client_command,
 )
 
 SERVE = (
@@ -116,3 +120,46 @@ def test_merge_parts(tmp_path):
     assert (out / "raw-results" / "case2" / "benchmark_summary.json").is_file()
     assert normalized["cases"][0]["warmup_log"] == "case-logs/case1/warmup.json"
     assert manifest["config"]["deploy"]["extra_cmds"][0]["title"] == "case1 · warmup"
+
+def test_copy_client_log(tmp_path):
+    result = tmp_path / "result" / "case1" / "nested"
+    result.mkdir(parents=True)
+    (result / "benchmark_summary.json").write_text("{}", encoding="utf-8")
+    (result / "benchmark.log").write_text("client log", encoding="utf-8")
+    (result / "benchmark_data.db").write_bytes(b"binary")
+    part = tmp_path / "part"
+    _copy_client_log(
+        part,
+        str(result / "benchmark_summary.json"),
+        tmp_path / "result",
+        "case1",
+    )
+    copied = part / "raw-results" / "benchmark.log"
+    assert copied.read_text(encoding="utf-8") == "client log"
+    assert not (part / "raw-results" / "benchmark_data.db").exists()
+
+def test_log_times_and_worker(tmp_path):
+    log = tmp_path / "benchmark.log"
+    log.write_text(
+        "2026-11-26 06:02:42 - evalscope - INFO: start\n"
+        "noise\n"
+        "2026-11-26 06:05:34 - evalscope - INFO: end\n",
+        encoding="utf-8",
+    )
+    started, ended = _log_times(log, "+00:00")
+    assert started == "2026-11-26T06:02:42+00:00"
+    assert ended == "2026-11-26T06:05:34+00:00"
+    assert _default_worker({}, DOCKER, "192.168.80.10") == "192.168.80.10"
+    assert _default_worker({"worker_label": "w1"}, DOCKER, "n1") == "w1"
+
+
+def test_client_command_dir(tmp_path):
+    command_dir = tmp_path / "client-commands"
+    command_dir.mkdir()
+    (command_dir / "case1.sh").write_text(
+        "evalscope perf --model cltech/glm53 --parallel 2\n", encoding="utf-8"
+    )
+    assert _read_client_command(command_dir, "case1") == (
+        "evalscope perf --model cltech/glm53 --parallel 2"
+    )
+    assert _read_client_command(command_dir, "missing") == ""

@@ -61,6 +61,9 @@ curl -X POST http://127.0.0.1:8600/api/import \
   server-start/<exec_id>/     # 服务端启动文件：容器启动、vllm serve、ray start
     commands/*.executed.sh    # 实际执行的 docker run / vllm serve / ray start 命令
     summary.json
+  environment/                # 环境信息（驱动、软件版本、机器信息等）
+    _index.json
+  environment.json            # 可选：单文件环境清单
   case-logs/<case_key>/       # 入库 case 的日志副本（run 详情页按 case 展示）
     stdout.log  stderr.log
 ```
@@ -71,6 +74,7 @@ curl -X POST http://127.0.0.1:8600/api/import \
 | 用例命令与定义 | `case-*/command.json`、`case-*/case.json` | 用于复现与核对 |
 | 压测摘要 | `summary.json`、`summary.csv`、`config.json`、`requests.jsonl`、`manifest.json` | 测试端原始指标 |
 | 服务端启动命令 | profile-service 部署执行 | `commands/*.executed.sh`（容器 `docker run`、`vllm serve`、`ray start`）+ `summary.json` |
+| 环境信息 | `import_config.py` 的 `archive.include` | 复制到 `environment/` 并生成 `_index.json`；也可直接放 `environment.json` |
 
 服务端启动文件有两种归档方式：
 
@@ -89,8 +93,8 @@ python3 $K benchmark-suite ... --deploy-dir ./raw/deploy-exec_71ae8269acbf
 - `--service-url` 默认取 `$PROFILE_SERVICE_URL`，否则 `http://127.0.0.1:18729`；只取 `commands/*.sh` 与 `summary.json`，其它日志不归档。
 - `--execution <id>` 记录本次压测执行 id 到 `archive.json`，便于回溯。
 - 不归档原始用例结果时加 `--no-archive-raw`（只上传指标，目录里不会出现 `benchmark-suite/`、`raw-results/`）。
-- 带 `--scenario-id` 导入时，非归档类的未消费文件挂到**场景**下；归档目录（`archive.json`、`benchmark-suite/`、`raw-results/`、`server-start/`）始终挂到本次 **run**，run 详情页可直接下载。
-- 计划/工作流导入（`perf_viewer.import` 步骤，`perf_viewer.archive: true` 默认开启）也做同样的归档：用例日志、`benchmark-suite/` 摘要与命令、`server-start/<exec_id>/` 启动命令、`archive.json` 一起打成 zip 随导入上传，并在上传前脱敏（`--api-key`、`Authorization: Bearer`、敏感环境变量/JSON 键一律替换为 `***`）。日志来自 profile-service 日志接口，超过 200000 字符时取尾部并在 `archive.json` 的 `truncated_logs` 标出；节点已清理的日志会跳过而不是让导入失败。单次归档上限由导入侧的 `PERF_VIEWER_ARCHIVE_MAX_MB`（默认 64）控制，超出的非 case 日志文件记在 `archive.json` 的 `skipped`，而 payload 引用到的 case 日志始终保留。预览（`dry_run: true`）只上传指标，归档只随正式导入发送。
+- 带 `--scenario-id` 导入时，非归档类的未消费文件挂到**场景**下；归档目录（`archive.json`、`benchmark-suite/`、`raw-results/`、`server-start/`、`environment/`、`environment.json`）始终挂到本次 **run**，run 详情页可直接下载。
+- 计划/工作流导入（`perf_viewer.import` 步骤，`perf_viewer.archive: true` 默认开启）也做同样的归档：用例日志、`benchmark-suite/` 摘要与命令、`server-start/<exec_id>/` 启动命令、`environment/` 环境信息、`archive.json` 一起打成 zip 随导入上传，并在上传前脱敏（`--api-key`、`Authorization: Bearer`、敏感环境变量/JSON 键一律替换为 `***`）。日志来自 profile-service 日志接口，超过 200000 字符时取尾部并在 `archive.json` 的 `truncated_logs` 标出；节点已清理的日志会跳过而不是让导入失败。单次归档上限由导入侧的 `PERF_VIEWER_ARCHIVE_MAX_MB`（默认 64）控制，超出的非 case 日志文件记在 `archive.json` 的 `skipped`，而 payload 引用到的 case 日志始终保留。预览（`dry_run: true`）只上传指标，归档只随正式导入发送。
 
 
 ## 3. 必填信息
@@ -429,4 +433,4 @@ manifest 与 normalized 的 `model/config/suite_key/node` 保持一致；manifes
 | 归档文件太大 | 加 `--no-archive-raw` 只上传指标，或精简 case 目录后重跑转换 |
 | 失败 case 没导入 | benchmark-suite 默认只导入 success；调试可加 `--include-failed` |
 | 测试记录没有日志展开 | benchmark-suite 保留 `case-*/stdout.log`、`stderr.log` 与 `case.json` 后重新转换；generic-json 补 `cases[].stdout_log` / `stderr_log` / `console_log`，确保文件随本次导入上传 |
-| 想挂报告/产物 | 传 `--scenario-id`，未消费文件会挂到场景 |
+| 想挂报告/产物 | 传 `--scenario-id`，普通未消费文件挂到场景；`archive.json`、`benchmark-suite/`、`raw-results/`、`server-start/`、`environment/`、`environment.json` 固定在 run |

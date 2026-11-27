@@ -300,3 +300,44 @@ class TestRunArchiveArtifacts:
             scenario_only = [row["rel_path"].rsplit("/", 1)[-1]
                              for row in scen_arts if row["run_id"] is None]
             assert scenario_only == ["report.json"]
+
+class TestEnvironmentArtifacts:
+    def test_environment_files_stay_on_the_run(self, tmp_path, client):
+        with get_db() as conn:
+            from app.entities import ensure_suite, resolve_model
+            model = resolve_model(conn, "cltech/glm53")
+            suite = ensure_suite(conn, "glm53-12case")
+            sid = make_scenario(conn, model, suite)
+        root = stage(tmp_path, "node_details.csv")
+        (root / "environment").mkdir()
+        (root / "environment" / "driver.txt").write_text("driver 1.0", encoding="utf-8")
+        report = import_runs(root, dict(CSV_MANIFEST, scenario_id=sid))
+        assert report["status"] == "ok"
+        with get_db() as conn:
+            art = conn.execute(
+                "SELECT * FROM artifact WHERE rel_path LIKE '%environment/driver.txt'"
+            ).fetchone()
+            assert art is not None and art["run_id"] is not None
+            assert (config.ARTIFACTS_DIR / art["rel_path"]).read_text(encoding="utf-8") == "driver 1.0"
+        run_id = report["runs"][0]["run_id"]
+        response = client.get(f"/runs/{run_id}")
+        assert response.status_code == 200
+        assert "driver.txt" in response.text
+        assert "driver 1.0" in response.text
+
+class TestBenchmarkLogAsCaseLog:
+    def test_benchmark_log_appears_in_case_logs(self, tmp_path, client):
+        with get_db() as conn:
+            from app.entities import ensure_suite, resolve_model
+            model = resolve_model(conn, "cltech/glm53")
+            suite = ensure_suite(conn, "glm53-12case")
+            sid = make_scenario(conn, model, suite)
+        root = stage(tmp_path, "node_details.csv")
+        (root / "raw-results" / "A_256").mkdir(parents=True)
+        (root / "raw-results" / "A_256" / "benchmark.log").write_text(
+            "benchmark run log", encoding="utf-8")
+        report = import_runs(root, dict(CSV_MANIFEST, scenario_id=sid))
+        run_id = report["runs"][0]["run_id"]
+        html = client.get(f"/runs/{run_id}").text
+        assert "benchmark.log" in html
+        assert "benchmark run log" in html

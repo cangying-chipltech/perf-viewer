@@ -548,6 +548,24 @@ def cmd_evalscope(args) -> None:
         "out_tps": pick(raw, ["Output Throughput (tok/s)", "AverageTPS", "OutputTokenThroughput",
                               "output_throughput", "OutputTPS", "AverageOutputTPS"]),
     })
+    percentile_path = Path(args.summary).parent / "benchmark_percentile.json"
+    if percentile_path.is_file():
+        try:
+            rows = json.loads(percentile_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            rows = []
+        p99 = next(
+            (row for row in rows if str(row.get("Percentiles", "")).strip() == "99%"),
+            None,
+        ) if isinstance(rows, list) else None
+        if p99:
+            metrics.update(clean_metrics({
+                "e2e_p99_s": p99.get("Latency (s)"),
+                "ttft_p99_s": (p99["TTFT (ms)"] / 1000.0
+                               if p99.get("TTFT (ms)") is not None else None),
+                "tpot_p99_ms": p99.get("TPOT (ms)"),
+                "itl_p99_ms": p99.get("ITL (ms)"),
+            }))
     if not metrics:
         die("evalscope 指标映射为空。可用字段: " + ", ".join(sorted(raw)[:30]))
     case_key = args.case_key or (data.get("dataset") if isinstance(data, dict) else None) \

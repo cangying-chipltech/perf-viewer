@@ -101,6 +101,12 @@
         <summary>{{ item.art.title }}</summary>
         <img class="artifact-img" src="/api/artifacts/{{ item.art.id }}" alt="{{ item.art.title }}">
       </details>
+    {% elif item.text is not none and item.exists %}
+      <details class="artifact-md">
+        <summary>{{ item.art.title }} <a href="/api/artifacts/{{ item.art.id }}?download=true">下载</a></summary>
+        <pre class="case-log-content">{{ item.text }}</pre>
+        {% if item.truncated %}<p class="muted small">仅展示前 {{ preview_limit_kb }} KB，完整内容请下载。</p>{% endif %}
+      </details>
     {% else %}
       <p><a href="/api/artifacts/{{ item.art.id }}?download=true">{{ item.art.title }}</a>
         <span class="badge">{{ item.art.kind }}</span>

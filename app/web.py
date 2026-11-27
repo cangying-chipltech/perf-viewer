@@ -935,7 +935,11 @@ def _scenario_context(conn, scenario_id: int, suite: int | None,
 
 
 CONSOLE_LOG_PREVIEW_LIMIT = 2_000_000
-CASE_LOG_NAMES = {"console.log": 0, "stdout.log": 1, "stderr.log": 2}
+CASE_LOG_NAMES = {"console.log": 0, "stdout.log": 1, "stderr.log": 2, "benchmark.log": 3}
+TEXT_PREVIEW_SUFFIXES = {
+    ".txt", ".log", ".json", ".csv", ".yaml", ".yml", ".toml", ".ini",
+    ".conf", ".sh", ".py", ".xml", ".out", ".err",
+}
 
 
 def _path_matches_case(rel_path: str, title: str | None, case_key: str) -> bool:
@@ -1389,6 +1393,21 @@ def page_run(request: Request, run_id: int):
         item = {"art": art, "exists": exists}
         if art["kind"] == "md" and exists:
             item["html"] = render_markdown(path.read_text(encoding="utf-8"), run["artifacts"])
+        elif (art["kind"] in {"log", "json", "csv"} and exists
+              and Path(art["rel_path"]).suffix.lower() in TEXT_PREVIEW_SUFFIXES):
+            try:
+                content = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                item["missing"] = True
+            else:
+                if art["kind"] == "json":
+                    try:
+                        content = json.dumps(
+                            json.loads(content), ensure_ascii=False, indent=2)
+                    except json.JSONDecodeError:
+                        pass
+                item["truncated"] = len(content) > CONSOLE_LOG_PREVIEW_LIMIT
+                item["text"] = content[:CONSOLE_LOG_PREVIEW_LIMIT]
         artifacts_render.append(item)
     manifest_pretty = json.dumps(run["manifest"], ensure_ascii=False, indent=2)
     repro_items = []

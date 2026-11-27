@@ -24,6 +24,20 @@ class TestResolveRepro:
         run = {"backend": "generic-json", "manifest": {"repro_cmd": "echo all"}}
         assert resolve_repro("m", {}, run, {"case_key": "c1"}) == "echo all"
 
+    def test_disable_generated_repro(self):
+        run = {"backend": "generic-json",
+               "manifest": {"import_manifest": {"disable_generated_repro": True}}}
+        cmd = resolve_repro("m", {}, run, {"case_key": "c1"})
+        assert "未记录客户端复现命令" in cmd
+        assert "evalscope perf" not in cmd
+
+    def test_explicit_command_still_wins_when_generation_disabled(self):
+        run = {"backend": "generic-json",
+               "manifest": {"import_manifest": {
+                   "disable_generated_repro": True,
+                   "cases": {"c1": {"repro_cmd": "echo my command"}}}}}
+        assert resolve_repro("m", {}, run, {"case_key": "c1"}) == "echo my command"
+
     def test_generated_evalscope_command(self):
         run = {
             "backend": "generic-json",

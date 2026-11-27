@@ -172,7 +172,8 @@ CASE_LOG_FIELDS = (("console_log", "console.log"),
 
 # 每次执行归档的目录：这些文件只属于产生它们的 run，即使导入指定了场景也挂在
 # run 上，run 详情页才能列出并下载；其它未消费文件仍按场景归档。
-RUN_ARCHIVE_PREFIXES = ("archive.json", "benchmark-suite/", "raw-results/", "server-start/")
+RUN_ARCHIVE_PREFIXES = ("archive.json", "benchmark-suite/", "raw-results/", "server-start/",
+                          "environment/", "environment.json")
 
 
 def _run_archive_file(rel: str) -> bool:
@@ -401,8 +402,9 @@ def import_runs(root: Path, manifest: dict, source: str = "", dry_run: bool = Fa
                     continue
                 scope_run = (first_run_id if scenario_id is None or _run_archive_file(rel)
                              else None)
+                title = str(rel) if _run_archive_file(rel) else path.name
                 res = _store_artifact(conn, batch_dir, root, rel, _kind_of(path),
-                                      path.name, scope_run, scenario_id, seen_files)
+                                      title, scope_run, scenario_id, seen_files)
                 if res:
                     report["artifacts"].append(res)
 
