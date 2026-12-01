@@ -147,6 +147,56 @@
     </table>
     </div>
 
+    {% if mode == 'same-node' and selected %}
+      {% if node_matrix %}
+      <h3>同节点逐配置明细</h3>
+      <p class="muted small">
+        仅列出被两套及以上配置共同覆盖的节点；原始值 = 该配置在该节点的有效运行均值，
+        校正后 = 原始值 ÷ 节点倍率（倍率 &gt;1 表示该节点更慢/更低），倍率来自同配置跨节点证据
+        （无证据显示 —）。同一节点上倍率对双方相同，不改变同节点胜负。
+      </p>
+      {% for nc in node_matrix %}
+      <details class="node-matrix-case">
+        <summary><strong class="mono">{{ nc.case.case_key }}</strong>
+          <span class="muted small">{{ nc.nodes | length }} 个共同节点</span></summary>
+        <div class="table-wrap">
+        <table class="basis node-matrix">
+          <thead><tr>
+            <th>指标</th><th>节点</th><th>节点倍率</th>
+            {% for c in nc.configs %}<th class="mono">{{ c.name }}</th>{% endfor %}
+          </tr></thead>
+          <tbody>
+          {% for m in nc.metrics %}
+            {% for n in m.nodes %}
+            <tr>
+              <td class="metric-name">{{ m.metric_def.display_name }}
+                <span class="muted small">{{ m.metric }}</span></td>
+              <td class="mono">{{ n.node }}</td>
+              <td>{% if n.known and n.factor is not none %}×{{ n.factor | fmt }}{% else %}<span class="muted">—</span>{% endif %}</td>
+              {% for c in nc.configs %}
+                {% set cell = n.cells.get(c.id) %}
+                <td>
+                  {% if cell %}
+                  <span class="node-cmp {{ cell.mark }}">{{ cell.value | fmt }}{% if cell.mark == 'win' %} ✓{% elif cell.mark == 'loss' %} ✗{% elif cell.mark == 'tie' %} ={% endif %}</span>
+                  <span class="muted small">校正后 {% if cell.adjusted is not none %}{{ cell.adjusted | fmt }}{% else %}—{% endif %}</span>
+                  <span class="muted small">{{ cell.n_runs }} runs</span>
+                  {% else %}<span class="muted">—</span>{% endif %}
+                </td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          {% endfor %}
+          </tbody>
+        </table>
+        </div>
+      </details>
+      {% endfor %}
+      {% elif selected.config_ids | length > 1 %}
+      <h3>同节点逐配置明细</h3>
+      <p class="muted small">本测试集合没有两套及以上配置共同覆盖的节点，无法做同节点逐配置对比。</p>
+      {% endif %}
+    {% endif %}
+
     <h3>图表</h3>
     <div class="chart-controls">
       <label>case <select id="chart-case"></select></label>

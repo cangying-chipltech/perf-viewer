@@ -211,6 +211,77 @@ def build_table(comp: dict, suite_out: dict, mode: str) -> list[dict]:
     return rows
 
 
+def build_node_matrix(comp: dict, suite_out: dict) -> list[dict]:
+    """同节点视图：按 case×指标×节点展开各配置的原始值与校正后值。
+
+    只保留被至少两套配置共同覆盖的节点；标记沿用同节点比较的方向与 ε，
+    仅作展示，不参与评分。
+    """
+    epsilon = float(comp["scoring"]["epsilon"])
+    metric_defs = comp["metric_defs"]
+    configs = comp["configs"]
+    effects = suite_out.get("node_effects") or {}
+    out = []
+    for case_out in suite_out["cases"]:
+        cfg_ids = case_out["configs_with_data"]
+        if len(cfg_ids) < 2:
+            continue
+        case_nodes: set[str] = set()
+        metrics = []
+        for metric in case_out["metric_keys"]:
+            direction = metric_defs[metric]["direction"]
+            by_node: dict[str, dict[int, dict]] = {}
+            for cid in cfg_ids:
+                cell = case_out["cells"].get(cid, {}).get(metric)
+                if not cell:
+                    continue
+                for node, rep in cell["same"].items():
+                    by_node.setdefault(node, {})[cid] = rep
+            effect = effects.get(metric) or {}
+            known = set(effect.get("known") or ())
+            factors = effect.get("factor") or {}
+            node_rows = []
+            for node in sorted(by_node):
+                reps = by_node[node]
+                if len(reps) < 2:
+                    continue
+                best = (min(r["value"] for r in reps.values()) if direction == "lower"
+                        else max(r["value"] for r in reps.values()))
+                scores = {cid: _compare(rep["value"], best, direction, epsilon)
+                          for cid, rep in reps.items()}
+                has_loss = any(score < 0.5 for score in scores.values())
+                cells = {
+                    cid: {
+                        "config_id": cid,
+                        "value": rep["value"],
+                        "adjusted": rep.get("adjusted"),
+                        "n_runs": rep.get("n_runs"),
+                        "mark": ("win" if has_loss and rep["value"] == best
+                                 else _mark(scores[cid])),
+                    }
+                    for cid, rep in reps.items()
+                }
+                node_rows.append({
+                    "node": node,
+                    "known": node in known,
+                    "factor": factors.get(node) if node in known else None,
+                    "cells": cells,
+                })
+                case_nodes.add(node)
+            if node_rows:
+                metrics.append({"metric": metric, "metric_def": metric_defs[metric],
+                                "nodes": node_rows})
+        if not metrics:
+            continue
+        out.append({
+            "case": case_out["case"],
+            "configs": [{"id": cid, "name": configs[cid]["name"]} for cid in cfg_ids],
+            "nodes": sorted(case_nodes),
+            "metrics": metrics,
+        })
+    return out
+
+
 def build_pk_view(comp: dict, a_id: int, b_id: int) -> dict:
     """两配置跨 suite 的 case 级 PK：只统计双方都有数据且有共同指标的测试项。"""
     configs = comp["configs"]
@@ -853,6 +924,8 @@ def _scenario_context(conn, scenario_id: int, suite: int | None,
         "suites": suites, "selected": selected, "recommended": recommended,
         "best_view": best_view,
         "table": build_table(comp, selected, mode) if selected else [],
+        "node_matrix": (build_node_matrix(comp, selected)
+                        if selected and mode == "same-node" else []),
         "chart_data": chart_payload(comp, selected) if selected else {},
         "best_data": best_data_view(comp, best_view["config"]["id"]) if best_view else [],
         "scenario_config_ids": scenario_config_ids,
@@ -1039,6 +1112,8 @@ def partial_comparison(request: Request, scenario_id: int,
     table = build_table(comp, selected, mode) if selected else []
     return templates.TemplateResponse(request, "partials/comparison.html", {
         "comp": comp, "selected": selected, "mode": mode, "table": table,
+        "node_matrix": (build_node_matrix(comp, selected)
+                        if selected and mode == "same-node" else []),
         "scenario_id": scenario_id,
         "chart_data": chart_payload(comp, selected) if selected else {},
     })

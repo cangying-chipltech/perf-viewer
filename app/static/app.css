@@ -166,6 +166,9 @@ table.basis td, table.basis th { font-size: 12.5px; }
 .node-cmp.win { color: var(--win); }
 .node-cmp.loss { color: var(--loss); }
 .node-cmp.tie { color: var(--tie); }
+details.node-matrix-case { margin: 8px 0 4px; }
+details.node-matrix-case summary { cursor: pointer; }
+table.node-matrix td .muted.small { display: block; }
 tr.deploy-row td { background: #fafbfc; padding: 4px 10px; }
 .deploy-block summary { cursor: pointer; font-size: 13px; }
 .deploy-block form label { display: block; margin: 8px 0; }
