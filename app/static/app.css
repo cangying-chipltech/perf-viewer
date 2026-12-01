@@ -169,6 +169,10 @@ table.basis td, table.basis th { font-size: 12.5px; }
 details.node-matrix-case { margin: 8px 0 4px; }
 details.node-matrix-case summary { cursor: pointer; }
 table.node-matrix td .muted.small { display: block; }
+.node-matrix-node { margin: 12px 0 4px; font-size: 13px; }
+.suite-links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 14px; }
+.suite-links a { padding: 3px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); font-size: 12.5px; }
+.suite-links a:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
 tr.deploy-row td { background: #fafbfc; padding: 4px 10px; }
 .deploy-block summary { cursor: pointer; font-size: 13px; }
 .deploy-block form label { display: block; margin: 8px 0; }

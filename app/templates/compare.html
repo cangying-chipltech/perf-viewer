@@ -7,6 +7,13 @@
 <p class="drill-nav">
   <a class="link-btn" href="{{ model_url(model.name) }}/scenarios/{{ scenario.id }}">← 返回场景（最佳配置与部署信息）</a>
 </p>
+{% if suites %}
+<p class="suite-links"><span class="muted small">测试项对比：</span>
+  {% for su in suites %}
+  <a href="{{ model_url(model.name) }}/scenarios/{{ scenario.id }}/suites/{{ su.suite.id }}?mode=same-node">{{ su.suite.key }}</a>
+  {% endfor %}
+</p>
+{% endif %}
 
 <h2 id="aggregate-pk">核心配置（聚合）PK</h2>
 {% if group_tops %}

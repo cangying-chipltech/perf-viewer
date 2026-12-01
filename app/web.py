@@ -226,8 +226,7 @@ def build_node_matrix(comp: dict, suite_out: dict) -> list[dict]:
         cfg_ids = case_out["configs_with_data"]
         if len(cfg_ids) < 2:
             continue
-        case_nodes: set[str] = set()
-        metrics = []
+        nodes_by_label: dict[str, dict] = {}
         for metric in case_out["metric_keys"]:
             direction = metric_defs[metric]["direction"]
             by_node: dict[str, dict[int, dict]] = {}
@@ -240,7 +239,6 @@ def build_node_matrix(comp: dict, suite_out: dict) -> list[dict]:
             effect = effects.get(metric) or {}
             known = set(effect.get("known") or ())
             factors = effect.get("factor") or {}
-            node_rows = []
             for node in sorted(by_node):
                 reps = by_node[node]
                 if len(reps) < 2:
@@ -261,23 +259,20 @@ def build_node_matrix(comp: dict, suite_out: dict) -> list[dict]:
                     }
                     for cid, rep in reps.items()
                 }
-                node_rows.append({
-                    "node": node,
-                    "known": node in known,
-                    "factor": factors.get(node) if node in known else None,
-                    "cells": cells,
-                })
-                case_nodes.add(node)
-            if node_rows:
-                metrics.append({"metric": metric, "metric_def": metric_defs[metric],
-                                "nodes": node_rows})
-        if not metrics:
+                nodes_by_label.setdefault(node, {"node": node, "metrics": []})[
+                    "metrics"].append({
+                        "metric": metric,
+                        "metric_def": metric_defs[metric],
+                        "known": node in known,
+                        "factor": factors.get(node) if node in known else None,
+                        "cells": cells,
+                    })
+        if not nodes_by_label:
             continue
         out.append({
             "case": case_out["case"],
             "configs": [{"id": cid, "name": configs[cid]["name"]} for cid in cfg_ids],
-            "nodes": sorted(case_nodes),
-            "metrics": metrics,
+            "nodes": [nodes_by_label[node] for node in sorted(nodes_by_label)],
         })
     return out
 

@@ -34,19 +34,19 @@ def test_node_matrix_lists_shared_node_with_adjusted_values(conn):
     assert len(matrix) == 1
     nc = matrix[0]
     assert nc["case"]["case_key"] == "c1"
-    assert nc["nodes"] == ["n1"]
+    assert len(nc["nodes"]) == 1
+    node = nc["nodes"][0]
+    assert node["node"] == "n1"
     assert {c["name"] for c in nc["configs"]} == {"A", "B"}
 
-    metric = next(m for m in nc["metrics"] if m["metric"] == "ttft_mean_s")
-    node = metric["nodes"][0]
-    assert node["node"] == "n1"
-    assert node["known"] is True
+    metric = next(m for m in node["metrics"] if m["metric"] == "ttft_mean_s")
+    assert metric["known"] is True
 
     offset = suite_out["node_effects"]["ttft_mean_s"]["offset"]["n1"]
-    assert node["factor"] == pytest.approx(math.exp(offset))
+    assert metric["factor"] == pytest.approx(math.exp(offset))
     by_name = {c["name"]: c["id"] for c in nc["configs"]}
-    a = node["cells"][by_name["A"]]
-    b = node["cells"][by_name["B"]]
+    a = metric["cells"][by_name["A"]]
+    b = metric["cells"][by_name["B"]]
     assert a["value"] == 10
     assert a["adjusted"] == pytest.approx(10 * math.exp(-offset))
     assert a["mark"] == "win"
@@ -73,3 +73,5 @@ def test_suite_page_renders_node_matrix_only_in_same_node_mode(client):
     assert "校正后" in html
     adjusted_html = client.get(url + "?mode=adjusted").text
     assert "同节点逐配置明细" not in adjusted_html
+    compare_html = client.get(f"/models/test/model/scenarios/{sid}/compare").text
+    assert f"/scenarios/{sid}/suites/{suite['id']}" in compare_html

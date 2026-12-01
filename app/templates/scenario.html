@@ -70,6 +70,7 @@
 <details class="suite-block" open>
   <summary><strong class="mono">{{ bd.suite.key }}</strong>
     <span class="muted">{{ bd.suite.name }}</span></summary>
+  <p class="muted small"><a href="{{ model_url(model.name) }}/scenarios/{{ scenario.id }}/suites/{{ bd.suite.id }}?mode=same-node">打开测试项对比（同节点逐配置明细 / 跨节点校正 / 最优值）→</a></p>
   {% if not bd.focus_is_global and bd.focus_config %}
   <p class="notice small">本套件数据基准：<span class="mono">{{ bd.focus_config.name }}</span>
     {% if bd.focus_rank %}（排名 #{{ bd.focus_rank }}）{% endif %}。

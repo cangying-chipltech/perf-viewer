@@ -159,22 +159,24 @@
       <details class="node-matrix-case">
         <summary><strong class="mono">{{ nc.case.case_key }}</strong>
           <span class="muted small">{{ nc.nodes | length }} 个共同节点</span></summary>
+        {% for n in nc.nodes %}
+        <h4 class="node-matrix-node">节点 <span class="mono">{{ n.node }}</span></h4>
         <div class="table-wrap">
         <table class="basis node-matrix">
           <thead><tr>
-            <th>指标</th><th>节点</th><th>节点倍率</th>
-            {% for c in nc.configs %}<th class="mono">{{ c.name }}</th>{% endfor %}
+            <th>配置</th>
+            {% for m in n.metrics %}
+            <th>{{ m.metric_def.display_name }}
+              <span class="muted small">{{ m.metric }} · 倍率
+                {% if m.known and m.factor is not none %}×{{ m.factor | fmt }}{% else %}—{% endif %}</span></th>
+            {% endfor %}
           </tr></thead>
           <tbody>
-          {% for m in nc.metrics %}
-            {% for n in m.nodes %}
+          {% for c in nc.configs %}
             <tr>
-              <td class="metric-name">{{ m.metric_def.display_name }}
-                <span class="muted small">{{ m.metric }}</span></td>
-              <td class="mono">{{ n.node }}</td>
-              <td>{% if n.known and n.factor is not none %}×{{ n.factor | fmt }}{% else %}<span class="muted">—</span>{% endif %}</td>
-              {% for c in nc.configs %}
-                {% set cell = n.cells.get(c.id) %}
+              <th class="mono">{{ c.name }}</th>
+              {% for m in n.metrics %}
+                {% set cell = m.cells.get(c.id) %}
                 <td>
                   {% if cell %}
                   <span class="node-cmp {{ cell.mark }}">{{ cell.value | fmt }}{% if cell.mark == 'win' %} ✓{% elif cell.mark == 'loss' %} ✗{% elif cell.mark == 'tie' %} ={% endif %}</span>
@@ -184,11 +186,11 @@
                 </td>
               {% endfor %}
             </tr>
-            {% endfor %}
           {% endfor %}
           </tbody>
         </table>
         </div>
+        {% endfor %}
       </details>
       {% endfor %}
       {% elif selected.config_ids | length > 1 %}
