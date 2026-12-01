@@ -266,8 +266,12 @@ tr.case-runs-row > td { padding: 0; border: 0; }
 }
 .case-log-toggle:hover { border-color: var(--accent); }
 tr.case-log-row > td { padding: 0; border: 0; background: #fafbfc; }
-.case-log-panel { padding: 8px 10px 10px; border-top: 1px solid var(--border); }
-.case-log-panel details.case-log-file { margin: 4px 0; }
+.case-log-panel {
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  padding: 8px 10px 10px; border-top: 1px solid var(--border);
+}
+.case-log-panel > * { min-width: 0; }
+.case-log-panel details.case-log-file { margin: 4px 0; min-width: 0; }
 .case-log-panel details.case-log-file summary { cursor: pointer; font-size: 12px; }
 .case-log-panel details.case-log-file summary > * + * { margin-left: 8px; }
 pre.case-log-content {

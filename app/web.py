@@ -26,7 +26,8 @@ router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.globals["model_url"] = lambda name: "/models/" + quote(name, safe="")
 templates.env.globals["asset_version"] = str(int(
-    (Path(__file__).parent / "static" / "app.js").stat().st_mtime))
+    max((Path(__file__).parent / "static" / name).stat().st_mtime
+        for name in ("app.js", "app.css"))))
 
 
 def _fmt(value, digits=3):
