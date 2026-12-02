@@ -5,7 +5,7 @@ import re
 from collections import Counter
 
 SECONDARY_KEYS = {
-    "compilation_config", "hf_overrides", "gpu_memory_utilization",
+    "image", "compilation_config", "hf_overrides", "gpu_memory_utilization",
     "enable_log_requests", "no_scheduler_reserve_full_isl",
 }
 

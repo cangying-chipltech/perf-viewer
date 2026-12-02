@@ -164,7 +164,7 @@ python3 $K benchmark-suite ... \
 - 服务端配置 = `config.params`（serve 参数 + `image`）+ `config.deploy`。
 - `config.params` 由证据推导，不再维护白名单：`vllm serve` 的每个 flag 都进 params（`--max-num-seqs` → `max_num_seqs`，布尔开关 → `true`，`-tp`/`-dcp` 走别名），`docker run` 的每个选项加 `container_` 前缀（`--shm-size` → `container_shm_size`，可重复的 `-v`/`--cap-add`/`--ulimit` 合成有序列表，`--name`/`--label` 因每次不同而丢弃），`docker run -e` 与 serve 导出环境变量进 `env_<NAME>`。凭证（`--api-key`、`*TOKEN*`/`*SECRET*` 等）既不进 params 也不进部署记录。因此以后新增的 vLLM/docker 参数不会漏掉，而是自动成为配置差异。
 - `image` 建议只写 `name:tag`；`import_kit.py` 会自动去掉 registry/namespace 与 `_with_ray` 后缀，避免同镜像不同仓库被拆成多套配置。
-- 次要参数（如 `compilation_config`、`hf_overrides`、`gpu_memory_utilization`、`enable_log_requests`、`no_scheduler_reserve_full_isl`）在 perf-viewer 的 **PK 聚合**中会被视为变体差异，但它们仍会进入配置指纹，因此同一核心配置的不同变体不会被静默合并。
+- 次要参数（如 `image`、`compilation_config`、`hf_overrides`、`gpu_memory_utilization`、`enable_log_requests`、`no_scheduler_reserve_full_isl`）在 perf-viewer 的 **PK 聚合**中会被视为变体差异，但它们仍会进入配置指纹，因此同一核心配置的不同变体不会被静默合并。
 - perf-viewer 的配置身份包含 `deploy` 里的 serve 命令 flag、模型环境变量与 docker 命令（敏感 flag 除外）：即使 `params` 相同，`--compilation-config` 等只用 serve 命令区分的两次部署也会各成一套配置，且导入**不会**覆盖已有配置集的部署记录。早期版本（指纹只看 params）留下的错配可用 `perf-viewer audit`（或 `GET /api/deploy-audit`）核对，对比页也会给出「部署记录不一致」提示。
 
 ## 4. 手工启动 server + 手工压测
