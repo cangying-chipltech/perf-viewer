@@ -69,6 +69,7 @@ def test_suite_page_renders_node_matrix_only_in_same_node_mode(client):
     url = f"/models/test/model/scenarios/{sid}/suites/{suite['id']}"
     html = client.get(url).text
     assert "同节点逐配置明细" in html
+    assert "对比配置：" in html
     assert "n1" in html
     assert "校正后" in html
     adjusted_html = client.get(url + "?mode=adjusted").text

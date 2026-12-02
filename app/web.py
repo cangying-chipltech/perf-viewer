@@ -873,14 +873,24 @@ def _params_compare_view(conn, ctx: dict, configs, diff: bool) -> dict:
 
 
 def _scenario_context(conn, scenario_id: int, suite: int | None,
-                      mode: str) -> dict:
+                      mode: str, config_ids: list[int] | None = None) -> dict:
     scenario = scenario_detail(conn, scenario_id)
     if not scenario:
         raise HTTPException(404, "场景不存在")
-    comp = cached_comparison(conn, scenario_id, None)
+    full_comp = cached_comparison(conn, scenario_id, None)
+    comp = (cached_comparison(conn, scenario_id, None, config_ids)
+            if config_ids else full_comp)
     suites = comp["suites"]
     selected = next((s for s in suites if suite is not None and s["suite"]["id"] == suite),
                     suites[0] if suites else None)
+    full_suites = full_comp["suites"]
+    full_selected = next((s for s in full_suites
+                          if suite is not None and s["suite"]["id"] == suite),
+                         full_suites[0] if full_suites else None)
+    option_ids = full_selected["config_ids"] if full_selected else []
+    config_options = [{"id": cid, "name": full_comp["configs"][cid]["name"]}
+                      for cid in option_ids if cid in full_comp["configs"]]
+    selected_ids = selected["config_ids"] if selected else []
     recommended = None
     if selected and selected["recommended_config_id"]:
         recommended = comp["configs"][selected["recommended_config_id"]]
@@ -926,6 +936,8 @@ def _scenario_context(conn, scenario_id: int, suite: int | None,
         "scenario_config_ids": scenario_config_ids,
         "selectable_configs": [_as_config_view(comp["configs"][cid])
                                for cid in scenario_config_ids],
+        "config_options": config_options,
+        "selected_config_ids": selected_ids,
     }
 
 
@@ -1009,11 +1021,12 @@ def _artifacts_view(scenario: dict) -> tuple[list[dict], list[dict]]:
 
 @router.get("/models/{name:path}/scenarios/{scenario_id}/suites/{suite_id}")
 def page_suite_compare(request: Request, name: str, scenario_id: int, suite_id: int,
-                       mode: str = Query(default="same-node")):
+                       mode: str = Query(default="same-node"),
+                       configs: list[int] | None = Query(default=None)):
     if mode not in ("same-node", "adjusted", "best"):
         mode = "same-node"
     with get_db() as conn:
-        ctx = _scenario_context(conn, scenario_id, suite_id, mode)
+        ctx = _scenario_context(conn, scenario_id, suite_id, mode, configs)
         model = model_detail(conn, name)
     ctx["mode"] = mode
     return templates.TemplateResponse(request, "suite_compare.html", {
@@ -1096,20 +1109,32 @@ def partial_params(request: Request, scenario_id: int,
 @router.get("/partials/scenarios/{scenario_id}/comparison")
 def partial_comparison(request: Request, scenario_id: int,
                        suite: int | None = Query(default=None),
-                       mode: str = Query(default="same-node")):
+                       mode: str = Query(default="same-node"),
+                       configs: list[int] | None = Query(default=None)):
     if mode not in ("same-node", "adjusted", "best"):
         mode = "same-node"
     with get_db() as conn:
-        comp = cached_comparison(conn, scenario_id, None)
+        full_comp = cached_comparison(conn, scenario_id, None)
+        comp = (cached_comparison(conn, scenario_id, None, configs)
+                if configs else full_comp)
     suites = comp["suites"]
     selected = next((s for s in suites if suite is not None and s["suite"]["id"] == suite),
                     suites[0] if suites else None)
+    full_suites = full_comp["suites"]
+    full_selected = next((s for s in full_suites
+                          if suite is not None and s["suite"]["id"] == suite),
+                         full_suites[0] if full_suites else None)
+    option_ids = full_selected["config_ids"] if full_selected else []
+    config_options = [{"id": cid, "name": full_comp["configs"][cid]["name"]}
+                      for cid in option_ids if cid in full_comp["configs"]]
     table = build_table(comp, selected, mode) if selected else []
     return templates.TemplateResponse(request, "partials/comparison.html", {
         "comp": comp, "selected": selected, "mode": mode, "table": table,
         "node_matrix": (build_node_matrix(comp, selected)
                         if selected and mode == "same-node" else []),
         "scenario_id": scenario_id,
+        "config_options": config_options,
+        "selected_config_ids": selected["config_ids"] if selected else [],
         "chart_data": chart_payload(comp, selected) if selected else {},
     })
 

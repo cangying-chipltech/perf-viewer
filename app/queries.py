@@ -263,7 +263,8 @@ def scenario_detail(conn, scenario_id: int) -> dict | None:
     return s
 
 
-def comparison_view(conn, scenario_id: int, suite_id: int | None, mode: str) -> dict:
-    data = dict(cached_comparison(conn, scenario_id, suite_id))
+def comparison_view(conn, scenario_id: int, suite_id: int | None, mode: str,
+                    config_ids: list[int] | None = None) -> dict:
+    data = dict(cached_comparison(conn, scenario_id, suite_id, config_ids))
     data["mode"] = mode
     return data

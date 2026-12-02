@@ -265,7 +265,8 @@ def scenario_scoring(row: dict) -> dict:
     return scoring
 
 
-def load_comparison(conn, scenario_id: int, suite_id: int | None = None) -> dict:
+def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
+                    config_ids: list[int] | None = None) -> dict:
     scenario = conn.execute("SELECT * FROM scenario WHERE id = ?", (scenario_id,)).fetchone()
     if not scenario:
         raise KeyError(f"scenario {scenario_id} 不存在")
@@ -285,6 +286,12 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None) -> dict
     scope_ids = effective_scenario_ids(conn, scenario_id)
     scope_ph = ",".join("?" * len(scope_ids))
     selected_config_ids = parse_config_ids(scenario.get("config_ids"))
+    requested = list(dict.fromkeys(config_ids or []))
+    if requested:
+        allowed = set(selected_config_ids)
+        requested = [cid for cid in requested if not allowed or cid in allowed]
+        if len(requested) >= 2:
+            selected_config_ids = requested
     config_ph = ",".join("?" * len(selected_config_ids))
     config_clause = f" AND config_id IN ({config_ph})" if selected_config_ids else ""
     suite_sql = ("SELECT DISTINCT s.* FROM suite s"
@@ -657,11 +664,13 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None) -> dict
     }
 
 
-def cached_comparison(conn, scenario_id: int, suite_id: int | None = None) -> dict:
-    key = (scenario_id, suite_id)
+def cached_comparison(conn, scenario_id: int, suite_id: int | None = None,
+                      config_ids: list[int] | None = None) -> dict:
+    key = (scenario_id, suite_id,
+           tuple(sorted(config_ids)) if config_ids else None)
     hit = cache.cache_get(key)
     if hit is not None:
         return hit
-    result = load_comparison(conn, scenario_id, suite_id)
+    result = load_comparison(conn, scenario_id, suite_id, config_ids)
     cache.cache_set(key, result)
     return result

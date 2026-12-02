@@ -2,6 +2,7 @@
   {% if not selected %}
     <p class="empty">该场景未关联测试集合。请在<a href="/catalog">目录管理</a>中关联 suite。</p>
   {% else %}
+    {% set cfg_qs %}{% for cid in selected_config_ids %}&configs={{ cid }}{% endfor %}{% endset %}
     {% for note in selected.insufficient %}
       <p class="notice">{{ note }}</p>
     {% endfor %}
@@ -9,23 +10,23 @@
     <div class="tabs">
       {% for su in comp.suites %}
         <a class="tab {% if su.suite.id == selected.suite.id %}active{% endif %}"
-           hx-get="/partials/scenarios/{{ scenario_id }}/comparison?suite={{ su.suite.id }}&mode={{ mode }}"
+           hx-get="/partials/scenarios/{{ scenario_id }}/comparison?suite={{ su.suite.id }}&mode={{ mode }}{{ cfg_qs }}"
            hx-target="#comparison-area" hx-swap="outerHTML"
-           href="?suite={{ su.suite.id }}&mode={{ mode }}">{{ su.suite.key }}</a>
+           href="?suite={{ su.suite.id }}&mode={{ mode }}{{ cfg_qs }}">{{ su.suite.key }}</a>
       {% endfor %}
       <span class="spacer"></span>
       <a class="tab {% if mode == 'same-node' %}active{% endif %}"
-         hx-get="/partials/scenarios/{{ scenario_id }}/comparison?suite={{ selected.suite.id }}&mode=same-node"
+         hx-get="/partials/scenarios/{{ scenario_id }}/comparison?suite={{ selected.suite.id }}&mode=same-node{{ cfg_qs }}"
          hx-target="#comparison-area" hx-swap="outerHTML"
-         href="?suite={{ selected.suite.id }}&mode=same-node">同节点比较</a>
+         href="?suite={{ selected.suite.id }}&mode=same-node{{ cfg_qs }}">同节点比较</a>
       <a class="tab {% if mode == 'adjusted' %}active{% endif %}"
-         hx-get="/partials/scenarios/{{ scenario_id }}/comparison?suite={{ selected.suite.id }}&mode=adjusted"
+         hx-get="/partials/scenarios/{{ scenario_id }}/comparison?suite={{ selected.suite.id }}&mode=adjusted{{ cfg_qs }}"
          hx-target="#comparison-area" hx-swap="outerHTML"
-         href="?suite={{ selected.suite.id }}&mode=adjusted">跨节点校正</a>
+         href="?suite={{ selected.suite.id }}&mode=adjusted{{ cfg_qs }}">跨节点校正</a>
       <a class="tab {% if mode == 'best' %}active{% endif %}"
-         hx-get="/partials/scenarios/{{ scenario_id }}/comparison?suite={{ selected.suite.id }}&mode=best"
+         hx-get="/partials/scenarios/{{ scenario_id }}/comparison?suite={{ selected.suite.id }}&mode=best{{ cfg_qs }}"
          hx-target="#comparison-area" hx-swap="outerHTML"
-         href="?suite={{ selected.suite.id }}&mode=best">最优值比较</a>
+         href="?suite={{ selected.suite.id }}&mode=best{{ cfg_qs }}">最优值比较</a>
     </div>
     <p class="muted small">
       {% if mode == 'same-node' %}
@@ -40,6 +41,19 @@
       权重 w_same={{ comp.scoring.w_same }} / w_adj={{ comp.scoring.w_adj }} / w_best={{ comp.scoring.w_best }}；
       ε={{ comp.scoring.epsilon }}。
     </p>
+
+    {% if config_options | length > 1 %}
+    <form method="get" action="" class="filter-form config-select">
+      <span class="muted small">对比配置：</span>
+      {% for c in config_options %}
+      <label class="chip"><input type="checkbox" name="configs" value="{{ c.id }}"
+        {% if c.id in selected_config_ids %}checked{% endif %}> {{ c.name }}</label>
+      {% endfor %}
+      <input type="hidden" name="suite" value="{{ selected.suite.id }}">
+      <input type="hidden" name="mode" value="{{ mode }}">
+      <button type="submit">应用</button>
+    </form>
+    {% endif %}
 
     {% if selected.compared_cases %}
     <p class="muted small">参与对比的测试项（{{ selected.compared_case_count }}）：

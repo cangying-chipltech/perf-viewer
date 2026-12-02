@@ -121,6 +121,10 @@
 {% endif %}
 
 
+<div id="params-compare">
+{% include "partials/params_compare.html" %}
+</div>
+
 {% if group_pk %}
 <h3>跨组 PK 图表（默认 Top 组合）</h3>
 {% with pk = group_pk, pk_data = group_pk_data %}
@@ -134,10 +138,6 @@
 {% endwith %}
 </div>
 {% endif %}
-
-<div id="params-compare">
-{% include "partials/params_compare.html" %}
-</div>
 
 <h2>最佳配置确认 / 改判</h2>
 <form data-api="/api/scenarios/{{ scenario.id }}/best" data-method="POST">

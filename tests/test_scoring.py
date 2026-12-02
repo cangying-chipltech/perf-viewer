@@ -384,6 +384,23 @@ class TestAggregateGroupPk:
         assert gp["wins"] == 1
         assert "variant_pairs" not in gp
 
+    def test_image_only_difference_stays_in_same_group(self, conn):
+        from app.web import build_config_groups
+
+        model, suite, cases = make_catalog(conn, case_keys=("c1",))
+        sid = make_scenario(conn, model, suite)
+        core = {"tensor_parallel_size": 16, "decode_context_parallel_size": 4,
+                "long_prefill_token_threshold": 1024}
+        make_run(conn, model, suite, cases, "A1",
+                 {**core, "image": "vllm_glm:20261102_base1102"}, "n1", [m(10, None)])
+        make_run(conn, model, suite, cases, "A2",
+                 {**core, "image": "vllm_glm:20261111_base1102"}, "n1", [m(20, None)])
+
+        comp = load_comparison(conn, sid)
+        groups = build_config_groups(comp)
+        assert len(groups) == 1
+        assert [c["name"] for c in groups[0]["configs"]] == ["A1", "A2"]
+
     def test_pk_view_marks_equal_case_scores_as_tie(self, conn):
         from app.web import build_pk_view
 
@@ -420,3 +437,39 @@ class TestGroupComparePage:
         assert "组内变体 PK 矩阵（仅 1 个聚合配置组）" in resp.text
         assert "组内 Top" in resp.text
         assert "A1" in resp.text
+
+
+class TestConfigSelection:
+    def _three_configs(self, conn):
+        model, suite, cases = make_catalog(conn, case_keys=("c1",))
+        sid = make_scenario(conn, model, suite)
+        make_run(conn, model, suite, cases, "A", {"v": 1}, "n1", [m(10, 100)])
+        make_run(conn, model, suite, cases, "B", {"v": 2}, "n1", [m(20, 50)])
+        make_run(conn, model, suite, cases, "C", {"v": 3}, "n1", [m(30, 25)])
+        comp = load_comparison(conn, sid)
+        ids = {comp["configs"][cid]["name"]: cid for cid in comp["configs"]}
+        return sid, ids
+
+    def test_load_comparison_filters_configs(self, conn):
+        sid, ids = self._three_configs(conn)
+        filtered = load_comparison(conn, sid, config_ids=[ids["A"], ids["C"]])
+        assert set(filtered["configs"]) == {ids["A"], ids["C"]}
+        ranking = filtered["suites"][0]["ranking"]
+        assert {r["name"] for r in ranking} == {"A", "C"}
+        for case_out in filtered["suites"][0]["cases"]:
+            assert set(case_out["configs_with_data"]) <= {ids["A"], ids["C"]}
+
+    def test_single_config_selection_falls_back_to_all(self, conn):
+        sid, ids = self._three_configs(conn)
+        comp = load_comparison(conn, sid, config_ids=[ids["A"]])
+        assert set(comp["configs"]) == set(ids.values())
+
+    def test_api_comparison_accepts_configs(self, client, conn):
+        sid, ids = self._three_configs(conn)
+        conn.commit()
+        resp = client.get(f"/api/scenarios/{sid}/comparison",
+                          params=[("configs", ids["A"]), ("configs", ids["B"])])
+        assert resp.status_code == 200
+        data = resp.json()
+        assert set(data["configs"]) == {str(ids["A"]), str(ids["B"])}
+        assert {r["name"] for r in data["suites"][0]["ranking"]} == {"A", "B"}

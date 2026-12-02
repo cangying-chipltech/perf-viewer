@@ -47,12 +47,13 @@ def api_scenario(scenario_id: int):
 
 @router.get("/scenarios/{scenario_id}/comparison")
 def api_comparison(scenario_id: int, suite: int | None = Query(default=None),
-                   mode: str = Query(default="same-node")):
+                   mode: str = Query(default="same-node"),
+                   configs: list[int] | None = Query(default=None)):
     if mode not in ("same-node", "adjusted", "best"):
         raise HTTPException(400, "mode 必须是 same-node、adjusted 或 best")
     with get_db() as conn:
         try:
-            return comparison_view(conn, scenario_id, suite, mode)
+            return comparison_view(conn, scenario_id, suite, mode, configs)
         except KeyError as exc:
             raise HTTPException(404, str(exc))
 
