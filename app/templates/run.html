@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}run #{{ run.id }} · perf-viewer{% endblock %}
 {% block content %}
-<p class="crumb"><a href="/">模型</a> / <a href="{{ model_url(run.model.name) }}">{{ run.model.name }}</a> / run #{{ run.id }}</p>
+<p class="crumb"><a href="/">模型</a> / <a href="/runs">运行结果</a> / <a href="{{ model_url(run.model.name) }}">{{ run.model.name }}</a> / run #{{ run.id }}</p>
 <h1>run #{{ run.id }}
   {% if run.valid and not run.excluded %}<span class="badge valid">有效</span>{% endif %}
   {% if not run.valid %}<span class="badge invalid">无效</span>{% endif %}

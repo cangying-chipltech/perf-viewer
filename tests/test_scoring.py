@@ -473,3 +473,54 @@ class TestConfigSelection:
         data = resp.json()
         assert set(data["configs"]) == {str(ids["A"]), str(ids["B"])}
         assert {r["name"] for r in data["suites"][0]["ranking"]} == {"A", "B"}
+
+
+class TestNodeSelection:
+    def _two_configs_two_nodes(self, conn):
+        model, suite, cases = make_catalog(conn, case_keys=("c1",))
+        sid = make_scenario(conn, model, suite)
+        make_run(conn, model, suite, cases, "A", {"v": 1}, "n1", [m(10, None)])
+        make_run(conn, model, suite, cases, "A", {"v": 1}, "n2", [m(100, None)])
+        make_run(conn, model, suite, cases, "B", {"v": 2}, "n1", [m(20, None)])
+        make_run(conn, model, suite, cases, "B", {"v": 2}, "n2", [m(5, None)])
+        return sid
+
+    def test_node_filter_restricts_data_and_ranking(self, conn):
+        sid = self._two_configs_two_nodes(conn)
+        full = load_comparison(conn, sid)
+        assert full["nodes"] == ["n1", "n2"]
+        assert full["node_filter"] == []
+        assert full["suites"][0]["ranking"][0]["name"] == "B"
+
+        n1 = load_comparison(conn, sid, node_labels=["n1"])
+        assert n1["nodes"] == ["n1"]
+        assert n1["node_filter"] == ["n1"]
+        assert n1["suites"][0]["ranking"][0]["name"] == "A"
+
+        fallback = load_comparison(conn, sid, node_labels=["unknown"])
+        assert fallback["node_filter"] == []
+        assert fallback["nodes"] == ["n1", "n2"]
+
+    def test_api_comparison_accepts_nodes(self, client, conn):
+        sid = self._two_configs_two_nodes(conn)
+        conn.commit()
+        resp = client.get(f"/api/scenarios/{sid}/comparison",
+                          params=[("nodes", "n1")])
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["nodes"] == ["n1"]
+        assert data["node_filter"] == ["n1"]
+        assert data["suites"][0]["ranking"][0]["name"] == "A"
+
+    def test_suite_page_renders_node_filter(self, client, conn):
+        model, suite, cases = make_catalog(conn, model_name="node/model",
+                                           case_keys=("c1",))
+        sid = make_scenario(conn, model, suite)
+        for name, value in (("A", 10), ("B", 20)):
+            make_run(conn, model, suite, cases, name, {"v": value}, "n1", [m(value, None)])
+            make_run(conn, model, suite, cases, name, {"v": value}, "n2", [m(value * 2, None)])
+        conn.commit()
+        html = client.get(f"/models/node%2Fmodel/scenarios/{sid}/suites/{suite['id']}").text
+        assert 'name="nodes" value="n1"' in html
+        assert 'name="nodes" value="n2"' in html
+        assert "节点（不选=全部）：" in html

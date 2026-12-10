@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import markdown as md
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from . import config
@@ -16,7 +17,9 @@ from .db import get_db
 from .entities import (DOCKER_KEY_ORDER, docker_args, normalize_params,
                        parse_serve_flags)
 from .groups import group_configs
-from .queries import model_detail, model_summaries, run_detail, scenario_detail
+from .queries import (model_detail, model_summaries, node_config_comparison,
+                      node_configs, run_comparison, run_detail, runs_by_node,
+                      scenario_detail)
 from .repro import resolve_repro
 from .scope import effective_scenario_ids, parse_config_ids, parse_source_scenario_ids
 from .scoring import _compare, cached_comparison
@@ -50,8 +53,22 @@ def _short(value, limit=72):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def _signed(value, digits=3):
+    if value is None:
+        return "—"
+    return ("+" if value > 0 else "") + _fmt(value, digits)
+
+
+def _pct(value):
+    if value is None:
+        return "—"
+    return f"{value * 100:+.1f}%"
+
+
 templates.env.filters["fmt"] = _fmt
 templates.env.filters["short"] = _short
+templates.env.filters["signed"] = _signed
+templates.env.filters["pct"] = _pct
 
 
 def render_markdown(text: str, artifacts: list[dict]) -> str:
@@ -872,14 +889,26 @@ def _params_compare_view(conn, ctx: dict, configs, diff: bool) -> dict:
     return compare
 
 
+def _suite_node_labels(suite_out: dict | None) -> list[str]:
+    if not suite_out:
+        return []
+    seen: set[str] = set()
+    for case_out in suite_out["cases"]:
+        for cell in case_out["cells"].values():
+            for metric_cell in cell.values():
+                seen.update(metric_cell["same"].keys())
+    return sorted(seen)
+
+
 def _scenario_context(conn, scenario_id: int, suite: int | None,
-                      mode: str, config_ids: list[int] | None = None) -> dict:
+                      mode: str, config_ids: list[int] | None = None,
+                      node_labels: list[str] | None = None) -> dict:
     scenario = scenario_detail(conn, scenario_id)
     if not scenario:
         raise HTTPException(404, "场景不存在")
     full_comp = cached_comparison(conn, scenario_id, None)
-    comp = (cached_comparison(conn, scenario_id, None, config_ids)
-            if config_ids else full_comp)
+    comp = (cached_comparison(conn, scenario_id, None, config_ids, node_labels)
+            if config_ids or node_labels else full_comp)
     suites = comp["suites"]
     selected = next((s for s in suites if suite is not None and s["suite"]["id"] == suite),
                     suites[0] if suites else None)
@@ -891,6 +920,8 @@ def _scenario_context(conn, scenario_id: int, suite: int | None,
     config_options = [{"id": cid, "name": full_comp["configs"][cid]["name"]}
                       for cid in option_ids if cid in full_comp["configs"]]
     selected_ids = selected["config_ids"] if selected else []
+    node_options = _suite_node_labels(full_selected)
+    selected_nodes = comp.get("node_filter") or node_options
     recommended = None
     if selected and selected["recommended_config_id"]:
         recommended = comp["configs"][selected["recommended_config_id"]]
@@ -938,6 +969,8 @@ def _scenario_context(conn, scenario_id: int, suite: int | None,
                                for cid in scenario_config_ids],
         "config_options": config_options,
         "selected_config_ids": selected_ids,
+        "node_options": node_options,
+        "selected_nodes": selected_nodes,
     }
 
 
@@ -1022,11 +1055,12 @@ def _artifacts_view(scenario: dict) -> tuple[list[dict], list[dict]]:
 @router.get("/models/{name:path}/scenarios/{scenario_id}/suites/{suite_id}")
 def page_suite_compare(request: Request, name: str, scenario_id: int, suite_id: int,
                        mode: str = Query(default="same-node"),
-                       configs: list[int] | None = Query(default=None)):
+                       configs: list[int] | None = Query(default=None),
+                       nodes: list[str] | None = Query(default=None)):
     if mode not in ("same-node", "adjusted", "best"):
         mode = "same-node"
     with get_db() as conn:
-        ctx = _scenario_context(conn, scenario_id, suite_id, mode, configs)
+        ctx = _scenario_context(conn, scenario_id, suite_id, mode, configs, nodes)
         model = model_detail(conn, name)
     ctx["mode"] = mode
     return templates.TemplateResponse(request, "suite_compare.html", {
@@ -1110,13 +1144,14 @@ def partial_params(request: Request, scenario_id: int,
 def partial_comparison(request: Request, scenario_id: int,
                        suite: int | None = Query(default=None),
                        mode: str = Query(default="same-node"),
-                       configs: list[int] | None = Query(default=None)):
+                       configs: list[int] | None = Query(default=None),
+                       nodes: list[str] | None = Query(default=None)):
     if mode not in ("same-node", "adjusted", "best"):
         mode = "same-node"
     with get_db() as conn:
         full_comp = cached_comparison(conn, scenario_id, None)
-        comp = (cached_comparison(conn, scenario_id, None, configs)
-                if configs else full_comp)
+        comp = (cached_comparison(conn, scenario_id, None, configs, nodes)
+                if configs or nodes else full_comp)
     suites = comp["suites"]
     selected = next((s for s in suites if suite is not None and s["suite"]["id"] == suite),
                     suites[0] if suites else None)
@@ -1127,6 +1162,7 @@ def partial_comparison(request: Request, scenario_id: int,
     option_ids = full_selected["config_ids"] if full_selected else []
     config_options = [{"id": cid, "name": full_comp["configs"][cid]["name"]}
                       for cid in option_ids if cid in full_comp["configs"]]
+    node_options = _suite_node_labels(full_selected)
     table = build_table(comp, selected, mode) if selected else []
     return templates.TemplateResponse(request, "partials/comparison.html", {
         "comp": comp, "selected": selected, "mode": mode, "table": table,
@@ -1135,6 +1171,8 @@ def partial_comparison(request: Request, scenario_id: int,
         "scenario_id": scenario_id,
         "config_options": config_options,
         "selected_config_ids": selected["config_ids"] if selected else [],
+        "node_options": node_options,
+        "selected_nodes": comp.get("node_filter") or node_options,
         "chart_data": chart_payload(comp, selected) if selected else {},
     })
 
@@ -1399,6 +1437,104 @@ def partial_case_runs(request: Request, scenario_id: int, case: int = Query(...)
         "configs": configs_view, "metric_keys": metric_keys,
         "metric_defs": metric_defs,
     })
+
+
+RUNS_PAGE_SIZE = 200
+
+
+@router.get("/runs")
+def page_runs(request: Request, page: int = Query(default=1, ge=1)):
+    offset = (page - 1) * RUNS_PAGE_SIZE
+    with get_db() as conn:
+        data = runs_by_node(conn, limit=RUNS_PAGE_SIZE, offset=offset)
+    total = data["total"]
+    pages = max(1, (total + RUNS_PAGE_SIZE - 1) // RUNS_PAGE_SIZE)
+    shown = sum(len(n["runs"]) for n in data["nodes"])
+    return templates.TemplateResponse(request, "runs.html", {
+        "nodes": data["nodes"], "total": total, "page": page, "pages": pages,
+        "page_size": RUNS_PAGE_SIZE, "start": offset + 1 if shown else 0,
+        "end": offset + shown,
+    })
+
+
+@router.get("/runs/compare")
+def page_run_compare(request: Request, a: int = Query(...), b: int = Query(...)):
+    if a == b:
+        raise HTTPException(400, "请选择两条不同的运行记录")
+    with get_db() as conn:
+        comparison = run_comparison(conn, a, b)
+    if not comparison:
+        raise HTTPException(404, "运行记录不存在")
+    return templates.TemplateResponse(request, "run_compare.html", {
+        "cmp": comparison,
+    })
+
+
+@router.get("/runs/configs")
+def page_node_configs(request: Request, node: str | None = Query(default=None)):
+    with get_db() as conn:
+        nodes = [dict(r) for r in conn.execute(
+            "SELECT id, label, description FROM node ORDER BY label").fetchall()]
+        data = node_configs(conn, node) if node else None
+    if node and not data:
+        raise HTTPException(404, "节点不存在")
+    return templates.TemplateResponse(request, "node_configs.html", {
+        "nodes": nodes, "node": data["node"] if data else None,
+        "configs": data["configs"] if data else [],
+        "scenarios": data["scenarios"] if data else [],
+        "selected_node": node,
+    })
+
+
+def _legacy_node_redirect(request: Request) -> RedirectResponse:
+    node = request.query_params.get("node")
+    target = "/runs/configs" + (f"?node={quote(node)}" if node else "")
+    return RedirectResponse(target, status_code=307)
+
+
+@router.get("/runs/scenarios")
+def legacy_node_scenarios(request: Request):
+    return _legacy_node_redirect(request)
+
+
+def _node_config_compare_view(request: Request, node: str,
+                              config: list[int] | None):
+    ids = config or []
+    if len(set(ids)) < 2:
+        raise HTTPException(400, "至少选择两个配置")
+    with get_db() as conn:
+        try:
+            comparison = node_config_comparison(conn, node, ids)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    if not comparison:
+        raise HTTPException(404, "节点不存在")
+    config_map = {
+        cfg["config_id"]: {
+            "id": cfg["config_id"], "name": cfg["config_name"],
+            "params": cfg.get("params") or {}, "deploy": cfg.get("deploy") or {},
+            "fingerprint": cfg.get("fingerprint"),
+        }
+        for cfg in comparison["configs"]
+    }
+    comparison["param_diff"] = deploy_compare_view(
+        {"configs": config_map},
+        [cfg["config_id"] for cfg in comparison["configs"]], diff=True)
+    return templates.TemplateResponse(request, "node_config_compare.html", {
+        "cmp": comparison,
+    })
+
+
+@router.get("/runs/configs/compare")
+def page_node_config_compare(
+        request: Request, node: str = Query(...),
+        config: list[int] | None = Query(default=None)):
+    return _node_config_compare_view(request, node, config)
+
+
+@router.get("/runs/scenarios/compare")
+def legacy_node_scenario_compare(request: Request):
+    return _legacy_node_redirect(request)
 
 
 @router.get("/runs/{run_id}")

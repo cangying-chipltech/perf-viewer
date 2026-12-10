@@ -317,3 +317,62 @@ details.repro-details pre.cmd {
 }
 tr.repro-row td { background: #fafbfc; font-size: 12px; vertical-align: top; }
 tr.repro-row td.metric-name { color: var(--muted); font-size: 11.5px; }
+
+.run-pick-bar {
+  position: sticky; top: 52px; z-index: 6;
+  display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 12px; margin: 10px 0 14px;
+  box-shadow: 0 2px 6px rgba(16, 35, 58, 0.08);
+}
+.run-pick-bar button {
+  padding: 5px 14px; border: none; border-radius: 5px; background: var(--accent);
+  color: #fff; cursor: pointer; font-size: 13px;
+}
+.run-pick-bar button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.node-block { margin: 18px 0 26px; }
+.node-block h2 { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+table.run-table th, table.run-table td { font-size: 12.5px; white-space: nowrap; }
+table.run-table th.pick-col, table.run-table td.pick-col {
+  width: 44px; text-align: center; padding: 4px;
+}
+table.run-table tr.row-invalid td { opacity: 0.55; }
+.nowrap { white-space: nowrap; }
+
+.run-summary-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 14px; margin: 10px 0;
+}
+.run-summary {
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 14px;
+}
+.run-summary h3 { margin-top: 0; }
+.run-summary table.kv { margin: 4px 0 0; }
+
+table.run-compare th.case-cell, table.run-compare td.case-cell {
+  min-width: 180px; vertical-align: top;
+}
+table.run-compare td.value-cell {
+  font-family: Consolas, monospace; font-size: 12.5px; white-space: nowrap;
+}
+table.run-compare td.value-cell.better { background: #f2faf4; color: var(--win); font-weight: 600; }
+table.run-compare td.mark-cell { white-space: nowrap; }
+.better-mark { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11.5px; }
+.better-mark.a { background: #e6f4ea; color: var(--win); }
+.better-mark.b { background: #e8f0fe; color: var(--accent); }
+
+.page-nav { display: flex; gap: 8px; margin: 8px 0; }
+
+.node-select-form select { min-width: 280px; }
+.node-block h2 .link-btn { margin-left: 8px; font-size: 12px; padding: 3px 10px; }
+table.node-config-compare td.case-cell { min-width: 220px; }
+table.node-config-compare th { white-space: nowrap; }
+
+details.config-diff {
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 12px; margin: 12px 0 16px;
+}
+details.config-diff > summary { cursor: pointer; font-weight: 600; }
+details.config-diff .config-diff-deploy { margin-top: 10px; }

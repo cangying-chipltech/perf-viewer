@@ -1,0 +1,28 @@
+{% if compare.configs %}
+<div class="table-wrap">
+<table class="compare-configs">
+  <thead><tr><th>项目</th>{% for c in compare.configs %}
+    <th class="mono">{{ c.name }}</th>{% endfor %}</tr></thead>
+  <tbody>
+    <tr class="deploy-cmp-row"><th>Docker 启动命令</th>{% for c in compare.configs %}
+      <td>{% if c.deploy.docker_cmd %}<details class="cmd-details"><summary>展开</summary><pre class="cmd">{{ c.deploy.docker_cmd }}</pre></details>{% else %}—{% endif %}</td>{% endfor %}</tr>
+    <tr class="deploy-cmp-row"><th>模型启动命令</th>{% for c in compare.configs %}
+      <td>{% if c.deploy.serve_cmd %}<details class="cmd-details"><summary>展开</summary><pre class="cmd">{{ c.deploy.serve_cmd }}</pre></details>{% else %}—{% endif %}</td>{% endfor %}</tr>
+    <tr class="deploy-cmp-row"><th>模型环境变量</th>{% for c in compare.configs %}
+      <td>{% if c.deploy.env %}<details class="cmd-details"><summary>展开</summary><pre class="cmd">{% for k, v in c.deploy.env.items() %}{{ k }}={{ v }}
+{% endfor %}</pre></details>{% else %}—{% endif %}</td>{% endfor %}</tr>
+    {% if compare.has_extra_cmds %}
+    <tr class="deploy-cmp-row"><th>额外启动命令</th>{% for c in compare.configs %}
+      <td>{% if c.deploy.extra_cmds %}{% for item in c.deploy.extra_cmds %}
+        <details class="cmd-details"><summary>{{ item.title or '命令' }}</summary>
+          <pre class="cmd">{{ item.cmd }}</pre></details>
+      {% endfor %}{% else %}—{% endif %}</td>{% endfor %}</tr>
+    {% endif %}
+    <tr><th>部署来源</th>{% for c in compare.configs %}
+      <td class="small muted">{{ c.deploy.source or '—' }}</td>{% endfor %}</tr>
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">暂无可对比配置。</p>
+{% endif %}

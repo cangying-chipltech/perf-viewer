@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}运行结果 · 节点视角 · perf-viewer{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/">模型</a> / 运行结果</p>
+<h1>运行结果（按节点）</h1>
+<p class="drill-nav"><a class="link-btn" href="/runs/configs">按节点选择配置对比 →</a></p>
+<p class="muted">共 {{ total }} 条运行记录{% if total %} · 第 {{ start }}–{{ end }} 条{% endif %} · 第 {{ page }}/{{ pages }} 页 · 本页 {{ nodes | length }} 个节点。勾选两条记录后点击「对比所选」。</p>
+{% if pages > 1 %}
+<p class="page-nav">
+  {% if page > 1 %}<a class="link-btn" href="/runs?page={{ page - 1 }}">← 上一页</a>{% endif %}
+  {% if page < pages %}<a class="link-btn" href="/runs?page={{ page + 1 }}">下一页 →</a>{% endif %}
+</p>
+{% endif %}
+
+<div class="run-pick-bar" id="run-pick-bar">
+  <span class="mono" data-pick-count>已选 0 / 2</span>
+  <button type="button" id="run-compare-btn" data-run-compare disabled>对比所选</button>
+  <span class="muted small">对比按 case 对齐，逐指标展示两条记录的差值与更优方。</span>
+</div>
+
+{% if not nodes %}
+<p class="empty">暂无运行记录。请先导入压测数据。</p>
+{% endif %}
+
+{% for node in nodes %}
+<section class="node-block">
+  <h2>
+    <span class="mono">{{ node.label }}</span>
+    <span class="muted small">{{ node.runs | length }} 条运行{% if node.valid_count != node.runs | length %} · 有效 {{ node.valid_count }}{% endif %}</span>
+    {% if node.description %}<span class="muted small">· {{ node.description }}</span>{% endif %}
+    <a class="link-btn" href="/runs/configs?node={{ node.label | urlencode }}">按节点选配置对比 →</a>
+  </h2>
+  <div class="table-wrap">
+  <table class="run-table">
+    <thead><tr>
+      <th class="pick-col">对比</th>
+      <th>run</th><th>模型</th><th>场景</th><th>配置</th><th>suite</th>
+      <th>backend</th><th>cases</th><th>产物</th><th>状态</th><th>开始时间</th><th>worker</th>
+    </tr></thead>
+    <tbody>
+    {% for r in node.runs %}
+      <tr class="{{ 'row-invalid' if not r.valid or r.excluded else '' }}">
+        <td class="pick-col">
+          <input type="checkbox" data-run-pick value="{{ r.id }}"
+                 aria-label="选择 run #{{ r.id }}">
+        </td>
+        <td><a href="/runs/{{ r.id }}">#{{ r.id }}</a></td>
+        <td><a href="{{ model_url(r.model_name) }}">{{ r.model_name }}</a></td>
+        <td>
+          {% if r.scenario_id %}
+          <a href="{{ model_url(r.model_name) }}/scenarios/{{ r.scenario_id }}">{{ r.scenario_name }}</a>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+        <td class="mono">{{ r.config_name }}</td>
+        <td>{{ r.suite_key }}</td>
+        <td>{{ r.backend }}</td>
+        <td>{{ r.case_count }}</td>
+        <td>{{ r.artifact_count if r.artifact_count else '—' }}</td>
+        <td class="nowrap">
+          {% if not r.valid %}<span class="badge invalid">无效</span>{% endif %}
+          {% if r.excluded %}<span class="badge excluded">已剔除</span>{% endif %}
+          {% if r.valid and not r.excluded %}<span class="badge valid">有效</span>{% endif %}
+        </td>
+        <td class="small">{{ r.started_at or '—' }}</td>
+        <td>{{ r.worker_label or '—' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endfor %}
+{% endblock %}

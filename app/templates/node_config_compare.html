@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}{{ cmp.node.label }} · 配置对比 · perf-viewer{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/">模型</a> / <a href="/runs">运行结果</a> /
+  <a href="/runs/configs?node={{ cmp.node.label | urlencode }}">节点配置</a> / 配置对比</p>
+<h1>节点 <span class="mono">{{ cmp.node.label }}</span> · 配置对比</h1>
+<p class="drill-nav">
+  <a class="link-btn" href="/runs/configs?node={{ cmp.node.label | urlencode }}">← 重新选择配置</a>
+  <a class="link-btn" href="/runs">返回节点运行</a>
+</p>
+
+<p class="muted small">
+  模型 {{ cmp.model_name }} · 共 {{ cmp.configs | length }} 个配置参与对比。
+</p>
+
+{% if cmp.compared %}
+<p class="notice">
+  可比指标 {{ cmp.compared }} 项 · 持平 {{ cmp.ties }} 项 ·
+  {% for cfg in cmp.configs %}<span class="mono">{{ cfg.label }}</span> 更优 {{ cmp.wins[cfg.config_id] }}{% if not loop.last %} / {% endif %}{% endfor %}
+  <span class="muted small">（ε={{ cmp.epsilon }} 内记持平；C1、C2… 对应下方列头）</span>
+</p>
+{% else %}
+<p class="notice">所选场景在该节点没有可共同比较的指标数据。</p>
+{% endif %}
+
+{% if cmp.param_diff %}
+{% include "partials/config_diff.html" %}
+{% endif %}
+
+<h2>逐 case 配置对比</h2>
+<p class="muted small">单元格为该配置在该节点全部有效 run 的均值，括号内为 run 数；同一配置跨所选场景合并。仅同一 case 参数完全一致时对齐。</p>
+{% if not cmp.cases %}
+<p class="empty">暂无可比数据。</p>
+{% else %}
+<div class="table-wrap">
+<table class="run-compare node-config-compare">
+  <thead><tr>
+    <th class="case-cell">case</th><th>指标</th>
+    {% for cfg in cmp.configs %}
+    <th>
+      <span class="mono">{{ cfg.label }}</span>
+      <div class="mono small">{{ cfg.name }}</div>
+      <div class="muted small">{{ cfg.run_count }} runs{% if cfg.scenario_names %} · {{ cfg.scenario_names | join('、') }}{% endif %}</div>
+    </th>
+    {% endfor %}
+    <th>更优</th>
+  </tr></thead>
+  <tbody>
+  {% for c in cmp.cases %}
+    {% set span = c.metric_rows | length %}
+    {% for m in c.metric_rows %}
+    <tr>
+      {% if loop.first %}
+      <td class="mono case-cell" rowspan="{{ span }}">
+        <strong>{{ c.case_key }}</strong>
+        <div class="muted small">{{ c.suite_key }}</div>
+        {% if c.params %}<div class="muted small">{{ c.params | short(60) }}</div>{% endif %}
+      </td>
+      {% endif %}
+      <td title="{{ '越高越好' if m.def.direction == 'higher' else '越低越好' }}">
+        {{ m.def.display_name }}{% if m.def.unit %} <span class="muted small">{{ m.def.unit }}</span>{% endif %}
+      </td>
+      {% for cfg in cmp.configs %}
+      {% set v = m.by_config.get(cfg.config_id) %}
+      <td class="value-cell{% if cfg.config_id in m.best %} better{% endif %}">
+        {% if v %}{{ v.mean | fmt }} <span class="muted small">n={{ v.n }}</span>
+        {% else %}<span class="muted">—</span>{% endif %}
+      </td>
+      {% endfor %}
+      <td class="mark-cell">
+        {% if m.tie %}<span class="muted small">持平</span>
+        {% elif m.best %}{% for cid in m.best %}<span class="better-mark a" title="{{ cmp.config_names[cid] }}">{{ cmp.config_labels[cid] }}</span>{% if not loop.last %} {% endif %}{% endfor %}
+        {% else %}<span class="muted small">—</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% endblock %}

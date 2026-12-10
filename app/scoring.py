@@ -266,7 +266,8 @@ def scenario_scoring(row: dict) -> dict:
 
 
 def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
-                    config_ids: list[int] | None = None) -> dict:
+                    config_ids: list[int] | None = None,
+                    node_labels: list[str] | None = None) -> dict:
     scenario = conn.execute("SELECT * FROM scenario WHERE id = ?", (scenario_id,)).fetchone()
     if not scenario:
         raise KeyError(f"scenario {scenario_id} 不存在")
@@ -314,6 +315,9 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
         cfg["deploy"] = json.loads(cfg.get("deploy") or "{}")
         configs[cfg["id"]] = cfg
     nodes = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM node").fetchall()}
+    known_node_labels = {node["label"] for node in nodes.values()}
+    requested_nodes = list(dict.fromkeys(node_labels or []))
+    node_filter = {node for node in requested_nodes if node in known_node_labels}
 
     # 读取该场景及其来源场景的有效运行，再按 suite 的 case 和配置白名单过滤。
     # 自定义场景通过 source_scenario_ids 聚合多个场景的 run 做横向对比。
@@ -341,6 +345,8 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
             continue
         metrics = json.loads(res["metrics"])
         node_label = nodes[run["node_id"]]["label"]
+        if node_filter and node_label not in node_filter:
+            continue
         bucket = data.setdefault(run["config_id"], {}).setdefault(case["id"], {})
         for key, value in metrics.items():
             if value is None:
@@ -603,8 +609,15 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
             agg = per_config[cid]
             total = agg["weighted_sum"] / agg["weight_sum"] if agg["weight_sum"] else None
             cfg = configs[cid]
-            n_runs = sum(1 for r in run_by_id.values()
-                         if r["config_id"] == cid and r["suite_id"] == suite["id"])
+            if node_filter:
+                contributing = {
+                    run_id for by_case in suite_data.get(cid, {}).values()
+                    for entries in by_case.values() for _, _, run_id in entries
+                }
+                n_runs = len(contributing)
+            else:
+                n_runs = sum(1 for r in run_by_id.values()
+                             if r["config_id"] == cid and r["suite_id"] == suite["id"])
             ranking.append({
                 "config_id": cid, "name": cfg["name"], "total_score": total,
                 "cases_compared": agg["cases"], "n_runs": n_runs,
@@ -660,17 +673,25 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
         "metric_defs": metric_defs,
         "configs": configs,
         "nodes": sorted(all_nodes_seen),
+        "node_filter": sorted(node_filter),
         "suites": suites_out,
     }
 
 
 def cached_comparison(conn, scenario_id: int, suite_id: int | None = None,
-                      config_ids: list[int] | None = None) -> dict:
+                      config_ids: list[int] | None = None,
+                      node_labels: list[str] | None = None) -> dict:
+    normalized_nodes = None
+    if node_labels:
+        known = {r["label"] for r in conn.execute("SELECT label FROM node").fetchall()}
+        normalized_nodes = tuple(sorted({n for n in node_labels if n in known})) or None
     key = (scenario_id, suite_id,
-           tuple(sorted(config_ids)) if config_ids else None)
+           tuple(sorted(config_ids)) if config_ids else None,
+           normalized_nodes)
     hit = cache.cache_get(key)
     if hit is not None:
         return hit
-    result = load_comparison(conn, scenario_id, suite_id, config_ids)
+    result = load_comparison(conn, scenario_id, suite_id, config_ids,
+                             list(normalized_nodes) if normalized_nodes else None)
     cache.cache_set(key, result)
     return result

@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timezone
 
+from .config import DEFAULT_SCORING
 from .groups import group_configs
 from .scope import effective_scenario_ids, parse_config_ids, parse_source_scenario_ids
 from .scoring import cached_comparison
@@ -264,7 +265,379 @@ def scenario_detail(conn, scenario_id: int) -> dict | None:
 
 
 def comparison_view(conn, scenario_id: int, suite_id: int | None, mode: str,
-                    config_ids: list[int] | None = None) -> dict:
-    data = dict(cached_comparison(conn, scenario_id, suite_id, config_ids))
+                    config_ids: list[int] | None = None,
+                    node_labels: list[str] | None = None) -> dict:
+    data = dict(cached_comparison(conn, scenario_id, suite_id, config_ids, node_labels))
     data["mode"] = mode
     return data
+
+
+def runs_by_node(conn, limit: int | None = None, offset: int = 0) -> dict:
+    """运行记录按节点分组；可按导入顺序分页，供节点视角页面使用。"""
+    total = conn.execute("SELECT COUNT(*) AS n FROM run").fetchone()["n"]
+    sql = (
+        "SELECT r.id, r.started_at, r.ended_at, r.valid, r.excluded, r.backend,"
+        " r.worker_label, r.batch_id, r.scenario_id,"
+        " r.model_id, m.name AS model_name,"
+        " r.config_id, cfg.name AS config_name,"
+        " r.node_id, n.label AS node_label, n.description AS node_description,"
+        " r.suite_id, su.key AS suite_key,"
+        " s.name AS scenario_name,"
+        " (SELECT COUNT(*) FROM case_result cr WHERE cr.run_id = r.id) AS case_count,"
+        " (SELECT COUNT(*) FROM artifact a WHERE a.run_id = r.id) AS artifact_count"
+        " FROM run r"
+        " JOIN model m ON m.id = r.model_id"
+        " JOIN config_set cfg ON cfg.id = r.config_id"
+        " JOIN node n ON n.id = r.node_id"
+        " JOIN suite su ON su.id = r.suite_id"
+        " LEFT JOIN scenario s ON s.id = r.scenario_id"
+        " ORDER BY r.id DESC")
+    params: list = []
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+    rows = conn.execute(sql, params).fetchall()
+    nodes: dict[int, dict] = {}
+    for row in rows:
+        item = dict(row)
+        item["valid"] = bool(item["valid"])
+        item["excluded"] = bool(item["excluded"])
+        node = nodes.setdefault(item["node_id"], {
+            "id": item["node_id"], "label": item["node_label"],
+            "description": item["node_description"], "runs": [], "valid_count": 0,
+        })
+        node["runs"].append(item)
+        if item["valid"] and not item["excluded"]:
+            node["valid_count"] += 1
+    return {
+        "nodes": sorted(nodes.values(), key=lambda n: n["label"]),
+        "total": total,
+    }
+
+
+def _scoring_epsilon(raw) -> float:
+    scoring = dict(DEFAULT_SCORING)
+    try:
+        scoring.update(json.loads(raw or "{}"))
+    except (TypeError, json.JSONDecodeError):
+        pass
+    try:
+        return float(scoring.get("epsilon", DEFAULT_SCORING["epsilon"]))
+    except (TypeError, ValueError):
+        return float(DEFAULT_SCORING["epsilon"])
+
+
+def _run_epsilon(run: dict) -> float:
+    scenario = run.get("scenario") or {}
+    return _scoring_epsilon(scenario.get("scoring"))
+
+
+def run_comparison(conn, a_id: int, b_id: int) -> dict | None:
+    """两条运行记录的逐 case/指标对比。"""
+    a = run_detail(conn, a_id)
+    b = run_detail(conn, b_id)
+    if not a or not b:
+        return None
+    for run in (a, b):
+        scenario = None
+        if run.get("scenario_id"):
+            row = conn.execute(
+                "SELECT id, name, scoring FROM scenario WHERE id = ?",
+                (run["scenario_id"],)).fetchone()
+            scenario = dict(row) if row else None
+        run["scenario"] = scenario
+
+    metric_defs = [dict(r) for r in conn.execute(
+        "SELECT * FROM metric_def ORDER BY rowid").fetchall()]
+    defs = {m["key"]: m for m in metric_defs}
+    order = [m["key"] for m in metric_defs]
+    rank = {key: idx for idx, key in enumerate(order)}
+    epsilon = max(_run_epsilon(a), _run_epsilon(b))
+
+    a_cases = {cr["case_key"]: cr for cr in a["case_results"]}
+    b_cases = {cr["case_key"]: cr for cr in b["case_results"]}
+    case_keys = [cr["case_key"] for cr in a["case_results"]]
+    case_keys.extend(k for k in b_cases if k not in a_cases)
+
+    rows = []
+    wins = {"a": 0, "b": 0, "tie": 0}
+    shared_cases = compared = mismatched_cases = 0
+    for key in case_keys:
+        ca, cb = a_cases.get(key), b_cases.get(key)
+        if ca and cb:
+            shared_cases += 1
+        params_match = bool(ca and cb and ca["case_params"] == cb["case_params"])
+        params_mismatch = bool(ca and cb and not params_match)
+        if params_mismatch:
+            mismatched_cases += 1
+        keys: list[str] = []
+        for source in (ca, cb):
+            if source:
+                for mk in source["metrics"]:
+                    if mk not in keys:
+                        keys.append(mk)
+        keys.sort(key=lambda k: rank.get(k, len(order)))
+        metrics = []
+        for mk in keys:
+            va = ca["metrics"].get(mk) if ca else None
+            vb = cb["metrics"].get(mk) if cb else None
+            metric_def = defs.get(mk) or {
+                "key": mk, "display_name": mk, "unit": "", "direction": "lower"}
+            diff = rel = better = None
+            if va is not None and vb is not None and params_match:
+                diff = vb - va
+                rel = diff / abs(va) if va else None
+                denom = max(abs(va), abs(vb))
+                compared += 1
+                if denom == 0 or abs(va - vb) / denom <= epsilon:
+                    better = "tie"
+                else:
+                    lower = (metric_def.get("direction") or "lower") == "lower"
+                    better = "a" if (va < vb if lower else va > vb) else "b"
+                wins[better] += 1
+            metrics.append({"key": mk, "def": metric_def, "a": va, "b": vb,
+                            "diff": diff, "rel": rel, "better": better})
+        if not metrics:
+            metrics.append({"key": None, "a": None, "b": None, "diff": None,
+                            "rel": None, "better": None,
+                            "def": {"display_name": "—", "unit": ""}})
+        rows.append({"case_key": key, "a": ca, "b": cb, "metrics": metrics,
+                     "params_mismatch": params_mismatch})
+    return {"a": a, "b": b, "rows": rows, "wins": wins,
+            "shared_cases": shared_cases, "compared": compared,
+            "mismatched_cases": mismatched_cases, "epsilon": epsilon,
+            "same_suite": a["suite_id"] == b["suite_id"]}
+
+
+def _split_concat(value) -> list[str]:
+    return [item for item in (value or "").split(",") if item]
+
+
+def node_scenarios(conn, node_label: str) -> dict | None:
+    """某个节点覆盖的场景，以及各场景在该节点上的有效 run/配置/套件。"""
+    node = conn.execute("SELECT * FROM node WHERE label = ?", (node_label,)).fetchone()
+    if not node:
+        return None
+    rows = conn.execute(
+        "SELECT s.id AS scenario_id, s.name AS scenario_name, s.model_id,"
+        " m.name AS model_name,"
+        " COUNT(DISTINCT r.id) AS run_count,"
+        " SUM(CASE WHEN r.valid = 1 AND r.excluded = 0 THEN 1 ELSE 0 END)"
+        "   AS valid_run_count,"
+        " COUNT(DISTINCT CASE WHEN r.valid = 1 AND r.excluded = 0"
+        "   THEN r.config_id END) AS config_count,"
+        " COUNT(DISTINCT CASE WHEN r.valid = 1 AND r.excluded = 0"
+        "   THEN r.suite_id END) AS suite_count,"
+        " GROUP_CONCAT(DISTINCT CASE WHEN r.valid = 1 AND r.excluded = 0"
+        "   THEN cfg.name END) AS config_names,"
+        " GROUP_CONCAT(DISTINCT CASE WHEN r.valid = 1 AND r.excluded = 0"
+        "   THEN su.key END) AS suite_keys,"
+        " MAX(CASE WHEN r.valid = 1 AND r.excluded = 0"
+        "   THEN COALESCE(r.ended_at, r.started_at) END) AS last_at"
+        " FROM run r"
+        " JOIN node n ON n.id = r.node_id"
+        " JOIN scenario s ON s.id = r.scenario_id"
+        " JOIN model m ON m.id = s.model_id"
+        " JOIN config_set cfg ON cfg.id = r.config_id"
+        " JOIN suite su ON su.id = r.suite_id"
+        " WHERE n.label = ?"
+        " GROUP BY s.id, s.name, s.model_id, m.name"
+        " ORDER BY m.name, s.name", (node_label,)).fetchall()
+    scenarios = []
+    for row in rows:
+        item = dict(row)
+        item["valid_run_count"] = int(item["valid_run_count"] or 0)
+        item["config_names"] = _split_concat(item["config_names"])
+        item["suite_keys"] = _split_concat(item["suite_keys"])
+        scenarios.append(item)
+    return {"node": dict(node), "scenarios": scenarios}
+
+
+def node_configs(conn, node_label: str) -> dict | None:
+    """某个节点上覆盖的配置，以及各配置的覆盖场景/套件/有效 run 数。"""
+    coverage = node_scenarios(conn, node_label)
+    if coverage is None:
+        return None
+    rows = conn.execute(
+        "SELECT cfg.id AS config_id, cfg.name AS config_name, cfg.model_id,"
+        " m.name AS model_name,"
+        " COUNT(DISTINCT r.id) AS run_count,"
+        " SUM(CASE WHEN r.valid = 1 AND r.excluded = 0 THEN 1 ELSE 0 END)"
+        "   AS valid_run_count,"
+        " COUNT(DISTINCT CASE WHEN r.valid = 1 AND r.excluded = 0"
+        "   THEN r.scenario_id END) AS scenario_count,"
+        " GROUP_CONCAT(DISTINCT CASE WHEN r.valid = 1 AND r.excluded = 0"
+        "   THEN s.name END) AS scenario_names,"
+        " GROUP_CONCAT(DISTINCT CASE WHEN r.valid = 1 AND r.excluded = 0"
+        "   THEN su.key END) AS suite_keys,"
+        " MAX(CASE WHEN r.valid = 1 AND r.excluded = 0"
+        "   THEN COALESCE(r.ended_at, r.started_at) END) AS last_at"
+        " FROM run r"
+        " JOIN node n ON n.id = r.node_id"
+        " JOIN config_set cfg ON cfg.id = r.config_id"
+        " JOIN model m ON m.id = cfg.model_id"
+        " LEFT JOIN scenario s ON s.id = r.scenario_id"
+        " JOIN suite su ON su.id = r.suite_id"
+        " WHERE n.label = ?"
+        " GROUP BY cfg.id, cfg.name, cfg.model_id, m.name"
+        " ORDER BY m.name, cfg.name", (node_label,)).fetchall()
+    configs = []
+    for row in rows:
+        item = dict(row)
+        item["valid_run_count"] = int(item["valid_run_count"] or 0)
+        item["scenario_names"] = _split_concat(item["scenario_names"])
+        item["suite_keys"] = _split_concat(item["suite_keys"])
+        configs.append(item)
+    return {"node": coverage["node"], "scenarios": coverage["scenarios"],
+            "configs": configs}
+
+
+def node_config_comparison(conn, node_label: str,
+                           config_ids: list[int]) -> dict | None:
+    """同一节点上所选配置的逐 case/指标对比。
+
+    配置值 = 该节点上该配置的全部有效 run 均值（跨其覆盖的场景合并）。
+    """
+    ids = list(dict.fromkeys(int(cid) for cid in config_ids))
+    if len(ids) < 2:
+        raise ValueError("至少选择两个配置")
+    coverage = node_configs(conn, node_label)
+    if coverage is None:
+        return None
+    by_id = {c["config_id"]: c for c in coverage["configs"]}
+    missing = [cid for cid in ids if cid not in by_id]
+    if missing:
+        raise ValueError("所选配置在该节点没有运行数据")
+    configs = [by_id[cid] for cid in ids]
+    empty = [c["config_name"] for c in configs if not c["valid_run_count"]]
+    if empty:
+        raise ValueError("以下配置在该节点没有有效运行数据：" + "、".join(empty))
+    model_ids = {c["model_id"] for c in configs}
+    if len(model_ids) > 1:
+        raise ValueError("只能对比同一模型的配置")
+
+    ph = ",".join("?" * len(ids))
+    config_rows = conn.execute(
+        f"SELECT * FROM config_set WHERE id IN ({ph})", ids).fetchall()
+    full_by_id = {row["id"]: dict(row) for row in config_rows}
+    for cfg in configs:
+        full = full_by_id.get(cfg["config_id"], {})
+        cfg["fingerprint"] = full.get("fingerprint")
+        try:
+            cfg["params"] = json.loads(full.get("params") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            cfg["params"] = {}
+        try:
+            cfg["deploy"] = json.loads(full.get("deploy") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            cfg["deploy"] = {}
+
+    scenario_rows = conn.execute(
+        "SELECT DISTINCT s.scoring FROM scenario s"
+        " JOIN run r ON r.scenario_id = s.id"
+        " JOIN node n ON n.id = r.node_id"
+        " WHERE n.label = ? AND r.valid = 1 AND r.excluded = 0"
+        f" AND r.config_id IN ({ph})", (node_label, *ids)).fetchall()
+    epsilon = max((_scoring_epsilon(r["scoring"]) for r in scenario_rows),
+                  default=float(DEFAULT_SCORING["epsilon"]))
+
+    rows = conn.execute(
+        "SELECT r.id AS run_id, r.scenario_id, r.config_id,"
+        " cfg.name AS config_name, cfg.fingerprint, s.name AS scenario_name,"
+        " su.key AS suite_key, su.name AS suite_name,"
+        " tc.case_key, tc.params AS case_params, tc.sort_order, cr.metrics"
+        " FROM run r"
+        " JOIN node n ON n.id = r.node_id"
+        " LEFT JOIN scenario s ON s.id = r.scenario_id"
+        " JOIN config_set cfg ON cfg.id = r.config_id"
+        " JOIN suite su ON su.id = r.suite_id"
+        " JOIN case_result cr ON cr.run_id = r.id"
+        " JOIN test_case tc ON tc.id = cr.case_id"
+        f" WHERE n.label = ? AND r.valid = 1 AND r.excluded = 0"
+        f" AND r.config_id IN ({ph})"
+        " ORDER BY su.key, tc.sort_order, tc.id, r.id",
+        (node_label, *ids)).fetchall()
+
+    cases: dict[tuple, dict] = {}
+    for row in rows:
+        cid = row["config_id"]
+        try:
+            params = json.loads(row["case_params"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            params = {}
+        sig = json.dumps(params, sort_keys=True, ensure_ascii=False)
+        key = (row["suite_key"], row["case_key"], sig)
+        case = cases.setdefault(key, {
+            "suite_key": row["suite_key"], "suite_name": row["suite_name"],
+            "case_key": row["case_key"], "params": params,
+            "sort_order": row["sort_order"], "metrics": {},
+        })
+        try:
+            metrics = json.loads(row["metrics"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            metrics = {}
+        for mk, value in metrics.items():
+            if value is None:
+                continue
+            case["metrics"].setdefault(mk, {}).setdefault(cid, []).append(float(value))
+
+    for idx, cfg in enumerate(configs, start=1):
+        cfg["label"] = f"C{idx}"
+    config_labels = {cfg["config_id"]: cfg["label"] for cfg in configs}
+    config_names = {cfg["config_id"]: cfg["config_name"] for cfg in configs}
+
+    metric_defs = [dict(r) for r in conn.execute(
+        "SELECT * FROM metric_def ORDER BY rowid").fetchall()]
+    defs = {m["key"]: m for m in metric_defs}
+    order = [m["key"] for m in metric_defs]
+
+    wins = {cfg["config_id"]: 0 for cfg in configs}
+    ties = compared = 0
+    case_views = []
+    for case in sorted(cases.values(), key=lambda c: (
+            c["suite_key"], c["sort_order"], c["case_key"],
+            json.dumps(c["params"], sort_keys=True, ensure_ascii=False))):
+        metric_keys = [k for k in order if k in case["metrics"]]
+        metric_keys += [k for k in case["metrics"] if k not in defs]
+        metric_views = []
+        for mk in metric_keys:
+            metric_def = defs.get(mk) or {
+                "key": mk, "display_name": mk, "unit": "", "direction": "lower"}
+            stats = {}
+            for cid, raw in case["metrics"][mk].items():
+                stats[cid] = {
+                    "mean": sum(raw) / len(raw), "n": len(raw),
+                    "min": min(raw), "max": max(raw),
+                }
+            best: list[int] = []
+            tie = False
+            if len(stats) >= 2:
+                compared += 1
+                lower = (metric_def.get("direction") or "lower") == "lower"
+                means = [v["mean"] for v in stats.values()]
+                best_value = min(means) if lower else max(means)
+                for cid, stat in stats.items():
+                    denom = max(abs(stat["mean"]), abs(best_value))
+                    if denom == 0 or abs(stat["mean"] - best_value) / denom <= epsilon:
+                        best.append(cid)
+                tie = len(best) == len(stats)
+                if tie:
+                    ties += 1
+                else:
+                    for cid in best:
+                        wins[cid] += 1
+            metric_views.append({
+                "key": mk, "def": metric_def, "by_config": stats,
+                "best": [] if tie else best, "tie": tie,
+                "comparable": len(stats) >= 2,
+            })
+        if metric_views:
+            case_views.append({**case, "metric_rows": metric_views})
+
+    return {
+        "node": coverage["node"], "configs": configs,
+        "config_labels": config_labels, "config_names": config_names,
+        "cases": case_views, "wins": wins, "ties": ties,
+        "compared": compared, "epsilon": epsilon,
+        "model_name": configs[0]["model_name"],
+    }

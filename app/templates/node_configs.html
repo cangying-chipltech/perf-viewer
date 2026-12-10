@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}节点覆盖配置 · 配置对比 · perf-viewer{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/">模型</a> / <a href="/runs">运行结果</a> / 节点配置对比</p>
+<h1>节点覆盖配置</h1>
+
+<form method="get" action="/runs/configs" class="inline-form node-select-form">
+  <label>节点
+    <select name="node">
+      <option value="">选择节点…</option>
+      {% for n in nodes %}
+      <option value="{{ n.label }}" {% if n.label == selected_node %}selected{% endif %}>
+        {{ n.label }}{% if n.description %} · {{ n.description }}{% endif %}
+      </option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">查看覆盖配置</button>
+</form>
+
+{% if not nodes %}
+<p class="empty">暂无节点。请先导入运行数据。</p>
+{% elif not node %}
+<p class="empty">选择一个节点，查看该节点覆盖的配置并进行配置对比。</p>
+{% else %}
+<p class="muted">节点 <span class="mono">{{ node.label }}</span>
+  {% if node.description %}· {{ node.description }}{% endif %}
+  · 覆盖 {{ scenarios | length }} 个场景、{{ configs | length }} 个配置。
+  勾选同一模型的至少两个配置后点击「对比所选配置」。</p>
+{% if scenarios %}
+<p class="muted small">覆盖场景：{% for s in scenarios %}<span class="tag">{{ s.scenario_name }}</span>{% endfor %}</p>
+{% endif %}
+
+{% if configs %}
+<div class="run-pick-bar" id="config-pick-bar" data-node="{{ node.label }}">
+  <span class="mono" data-config-count>已选 0 个配置</span>
+  <button type="button" id="config-compare-btn" disabled>对比所选配置</button>
+  <span class="muted small">配置值取该节点上该配置全部有效 run 均值；不同模型不能混合对比。</span>
+</div>
+
+<div class="table-wrap">
+<table class="run-table">
+  <thead><tr>
+    <th class="pick-col">对比</th>
+    <th>配置</th><th>模型</th><th>覆盖场景</th>
+    <th>suites</th><th>有效 / 总 runs</th><th>最近运行</th>
+  </tr></thead>
+  <tbody>
+  {% for c in configs %}
+    <tr>
+      <td class="pick-col">
+        <input type="checkbox" data-config-pick value="{{ c.config_id }}"
+               data-model-id="{{ c.model_id }}" aria-label="选择配置 {{ c.config_name }}">
+      </td>
+      <td class="mono">{{ c.config_name }}</td>
+      <td><a href="{{ model_url(c.model_name) }}">{{ c.model_name }}</a></td>
+      <td class="small">
+        {% for name in c.scenario_names %}<span class="tag">{{ name }}</span>{% endfor %}
+        {% if not c.scenario_names %}—{% endif %}
+      </td>
+      <td class="small">{% for key in c.suite_keys %}<span class="mono">{{ key }}</span>{% if not loop.last %}、{% endif %}{% endfor %}
+        {% if not c.suite_keys %}—{% endif %}
+      </td>
+      <td>{{ c.valid_run_count }} / {{ c.run_count }}</td>
+      <td class="small">{{ c.last_at or '—' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">该节点暂无可对比的配置运行数据。</p>
+{% endif %}
+{% endif %}
+{% endblock %}

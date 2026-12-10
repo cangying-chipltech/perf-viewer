@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}运行对比 #{{ cmp.a.id }} vs #{{ cmp.b.id }} · perf-viewer{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/">模型</a> / <a href="/runs">运行结果</a> / 对比</p>
+<h1>运行对比 <span class="mono">#{{ cmp.a.id }}</span> vs <span class="mono">#{{ cmp.b.id }}</span></h1>
+<p class="drill-nav"><a class="link-btn" href="/runs">← 返回节点运行</a></p>
+
+<div class="run-summary-grid">
+  {% for label, r in [('A', cmp.a), ('B', cmp.b)] %}
+  <div class="run-summary">
+    <h3>记录 {{ label }} · <a class="mono" href="/runs/{{ r.id }}">#{{ r.id }}</a>
+      {% if not r.valid %}<span class="badge invalid">无效</span>{% endif %}
+      {% if r.excluded %}<span class="badge excluded">已剔除</span>{% endif %}
+      {% if r.valid and not r.excluded %}<span class="badge valid">有效</span>{% endif %}
+    </h3>
+    <table class="kv">
+      <tr><th>模型</th><td>{% if r.model %}<a href="{{ model_url(r.model.name) }}">{{ r.model.name }}</a>{% else %}—{% endif %}</td></tr>
+      <tr><th>场景</th><td>{% if r.scenario %}<a href="{{ model_url(r.model.name) }}/scenarios/{{ r.scenario.id }}">{{ r.scenario.name }}</a>{% else %}—{% endif %}</td></tr>
+      <tr><th>配置</th><td class="mono">{{ r.config.name if r.config else '—' }}
+        {% if r.config %}<span class="muted small">({{ r.config.fingerprint[:12] }})</span>{% endif %}</td></tr>
+      <tr><th>节点</th><td class="mono">{{ r.node.label if r.node else '—' }}</td></tr>
+      <tr><th>suite</th><td>{{ r.suite.key if r.suite else '—' }}</td></tr>
+      <tr><th>backend</th><td>{{ r.backend }}</td></tr>
+      <tr><th>case 数</th><td>{{ r.case_results | length }}</td></tr>
+      <tr><th>时间</th><td class="small">{{ r.started_at or '—' }} → {{ r.ended_at or '—' }}</td></tr>
+      <tr><th>worker</th><td>{{ r.worker_label or '—' }}</td></tr>
+    </table>
+  </div>
+  {% endfor %}
+</div>
+
+{% if not cmp.same_suite %}
+<p class="notice">两条记录来自不同 suite，case 仅按 case key 对齐，参数可能不一致，请结合参数判断可比性。</p>
+{% endif %}
+
+{% if cmp.compared %}
+<p class="notice">
+  共同 case {{ cmp.shared_cases }} 个 · 可比指标 {{ cmp.compared }} 项 ·
+  A 更优 {{ cmp.wins.a }} / B 更优 {{ cmp.wins.b }} / 持平 {{ cmp.wins.tie }}
+  <span class="muted small">（逐指标计数，不做加权；ε={{ cmp.epsilon }} 内记持平）</span>
+</p>
+{% else %}
+<p class="notice">两条记录没有可共同比较的指标数据。</p>
+{% endif %}
+{% if cmp.mismatched_cases %}
+<p class="notice">{{ cmp.mismatched_cases }} 个同 key 的 case 参数不一致，未计入胜负统计。</p>
+{% endif %}
+
+<h2>逐 case 指标对比</h2>
+<div class="table-wrap">
+<table class="run-compare">
+  <thead><tr>
+    <th class="case-cell">case</th><th>指标</th>
+    <th>记录 A</th><th>记录 B</th><th>差值（B−A）</th><th>相对差</th><th>更优</th>
+  </tr></thead>
+  <tbody>
+  {% for row in cmp.rows %}
+    {% set span = row.metrics | length %}
+    {% for m in row.metrics %}
+    <tr>
+      {% if loop.first %}
+      <td class="mono case-cell" rowspan="{{ span }}">
+        <strong>{{ row.case_key }}</strong>
+        {% if not row.a %}<div><span class="badge">仅 B 有数据</span></div>{% endif %}
+        {% if not row.b %}<div><span class="badge">仅 A 有数据</span></div>{% endif %}
+        {% if row.params_mismatch %}<div><span class="badge excluded">参数不一致</span></div>{% endif %}
+      </td>
+      {% endif %}
+      <td title="{{ '越高越好' if m.def.direction == 'higher' else '越低越好' }}">{{ m.def.display_name }}{% if m.def.unit %} <span class="muted small">{{ m.def.unit }}</span>{% endif %}</td>
+      <td class="value-cell{% if m.better == 'a' %} better{% endif %}">{{ m.a | fmt }}</td>
+      <td class="value-cell{% if m.better == 'b' %} better{% endif %}">{{ m.b | fmt }}</td>
+      <td class="value-cell">{{ m.diff | signed }}</td>
+      <td class="value-cell">{{ m.rel | pct }}</td>
+      <td class="mark-cell">
+        {% if m.better == 'a' %}<span class="better-mark a">A 更优</span>
+        {% elif m.better == 'b' %}<span class="better-mark b">B 更优</span>
+        {% elif m.better == 'tie' %}<span class="muted small">持平</span>
+        {% else %}<span class="muted small">—</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

@@ -1,0 +1,12 @@
+<details class="config-diff" open>
+  <summary><strong>配置差异</strong>
+    <span class="muted small">{{ cmp.param_diff.params | length }} 项参数差异 ·
+      {{ cmp.param_diff.configs | length }} 个配置可折叠展开</span>
+  </summary>
+  <p class="muted small">参数合并自配置声明、serve 启动命令、Docker 启动参数和模型环境变量；仅展示差异项。</p>
+  {% with compare=cmp.param_diff %}{% include "partials/config_param_table.html" %}{% endwith %}
+  <details class="cmd-details config-diff-deploy">
+    <summary>部署信息对比（Docker / serve / 环境变量）</summary>
+    {% with compare=cmp.param_diff %}{% include "partials/config_deploy_table.html" %}{% endwith %}
+  </details>
+</details>

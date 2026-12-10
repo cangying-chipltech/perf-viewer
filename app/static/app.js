@@ -302,6 +302,75 @@
     }
   });
 
+  document.addEventListener("DOMContentLoaded", function () {
+    const bar = document.getElementById("run-pick-bar");
+    const btn = document.getElementById("run-compare-btn");
+    if (!bar || !btn) return;
+    const count = bar.querySelector("[data-pick-count]");
+    function picks() {
+      return Array.from(document.querySelectorAll("input[data-run-pick]:checked"));
+    }
+    function update() {
+      const list = picks();
+      if (count) count.textContent = "已选 " + list.length + " / 2";
+      btn.disabled = list.length !== 2;
+    }
+    document.addEventListener("change", function (e) {
+      if (!e.target.matches("input[data-run-pick]")) return;
+      if (picks().length > 2) {
+        e.target.checked = false;
+        return;
+      }
+      update();
+    });
+    btn.addEventListener("click", function () {
+      const list = picks();
+      if (list.length !== 2) return;
+      window.location.href = "/runs/compare?a=" + encodeURIComponent(list[0].value) +
+        "&b=" + encodeURIComponent(list[1].value);
+    });
+    update();
+  });
+
+  document.addEventListener("DOMContentLoaded", function () {
+    const bar = document.getElementById("config-pick-bar");
+    const btn = document.getElementById("config-compare-btn");
+    if (!bar || !btn) return;
+    const count = bar.querySelector("[data-config-count]");
+    const node = bar.dataset.node || "";
+    function boxes() {
+      return Array.from(document.querySelectorAll("input[data-config-pick]"));
+    }
+    function selected() {
+      return boxes().filter(function (b) { return b.checked; });
+    }
+    function update() {
+      const sel = selected();
+      const models = new Set(sel.map(function (b) { return b.dataset.modelId; }));
+      boxes().forEach(function (b) {
+        b.disabled = models.size > 0 && !models.has(b.dataset.modelId);
+      });
+      if (count) {
+        count.textContent = "已选 " + sel.length + " 个配置" +
+          (models.size > 1 ? "（不能跨模型）" : "");
+      }
+      btn.disabled = sel.length < 2 || models.size > 1;
+    }
+    document.addEventListener("change", function (e) {
+      if (!e.target.matches("input[data-config-pick]")) return;
+      update();
+    });
+    btn.addEventListener("click", function () {
+      const sel = selected();
+      if (sel.length < 2) return;
+      const url = new URL("/runs/configs/compare", window.location.origin);
+      url.searchParams.set("node", node);
+      sel.forEach(function (b) { url.searchParams.append("config", b.value); });
+      window.location.href = url.toString();
+    });
+    update();
+  });
+
   let pkChartInstance = null;
 
   function pvInitPkChart() {

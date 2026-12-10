@@ -5,6 +5,7 @@
 """
 
 _cache: dict = {}
+_MAX_ENTRIES = 256
 
 
 def bump_generation() -> None:
@@ -17,3 +18,5 @@ def cache_get(key):
 
 def cache_set(key, value) -> None:
     _cache[key] = value
+    while len(_cache) > _MAX_ENTRIES:
+        _cache.pop(next(iter(_cache)))
