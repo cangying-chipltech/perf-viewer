@@ -17,7 +17,7 @@
 <p class="notice">
   可比指标 {{ cmp.compared }} 项 · 持平 {{ cmp.ties }} 项 ·
   {% for cfg in cmp.configs %}<span class="mono">{{ cfg.label }}</span> 更优 {{ cmp.wins[cfg.config_id] }}{% if not loop.last %} / {% endif %}{% endfor %}
-  <span class="muted small">（ε={{ cmp.epsilon }} 内记持平；C1、C2… 对应下方列头）</span>
+  <span class="muted small">（ε={{ cmp.epsilon }} 内记持平；{% for cfg in cmp.configs %}<span class="mono">{{ cfg.label }}</span> = {{ cfg.config_name }}{% if not loop.last %}，{% endif %}{% endfor %}）</span>
 </p>
 {% else %}
 <p class="notice">所选场景在该节点没有可共同比较的指标数据。</p>
@@ -32,14 +32,29 @@
 {% if not cmp.cases %}
 <p class="empty">暂无可比数据。</p>
 {% else %}
+{% set case_target = '#' ~ cmp.anchor %}
+<details class="case-filter">
+  <summary>case 过滤（{{ cmp.cases | length }}）</summary>
+  <div class="case-filter-list">
+    {% for c in cmp.cases %}
+    <label class="chip"><input type="checkbox" data-case-filter
+      data-target="{{ case_target }}" value="{{ loop.index }}" checked>
+      {{ c.case_key }}{% if c.suite_key %} <span class="muted small">{{ c.suite_key }}</span>{% endif %}</label>
+    {% endfor %}
+  </div>
+  <p>
+    <button type="button" data-case-bulk="all" data-target="{{ case_target }}">全选</button>
+    <button type="button" data-case-bulk="none" data-target="{{ case_target }}">清空</button>
+    <span class="muted small" data-case-count data-target="{{ case_target }}"></span>
+  </p>
+</details>
 <div class="table-wrap">
-<table class="run-compare node-config-compare">
+<table class="run-compare node-config-compare" id="{{ cmp.anchor }}">
   <thead><tr>
     <th class="case-cell">case</th><th>指标</th>
     {% for cfg in cmp.configs %}
     <th>
       <span class="mono">{{ cfg.label }}</span>
-      <div class="mono small">{{ cfg.name }}</div>
       <div class="muted small">{{ cfg.run_count }} runs{% if cfg.scenario_names %} · {{ cfg.scenario_names | join('、') }}{% endif %}</div>
     </th>
     {% endfor %}
@@ -47,9 +62,10 @@
   </tr></thead>
   <tbody>
   {% for c in cmp.cases %}
+    {% set case_index = loop.index %}
     {% set span = c.metric_rows | length %}
     {% for m in c.metric_rows %}
-    <tr>
+    <tr data-case-key="{{ case_index }}">
       {% if loop.first %}
       <td class="mono case-cell" rowspan="{{ span }}">
         <strong>{{ c.case_key }}</strong>

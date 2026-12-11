@@ -167,6 +167,14 @@ def test_node_config_compare_renders_config_winners(client):
     assert "cfg-b" in html
     assert '<span class="mono">C1</span> 更优 1' in html
     assert '<span class="mono">C2</span> 更优 1' in html
+    assert '<span class="mono">C1</span> = cfg-a' in html
+    assert '<span class="mono">C2</span> = cfg-b' in html
+    assert "C1 · cfg-a" in html
+    assert "C2 · cfg-b" in html
+    assert '<div class="mono small">cfg-a</div>' not in html
+    assert "case 过滤" in html
+    assert f'id="node-config-compare-{cfg_a}-{cfg_b}"' in html
+    assert 'data-case-key="1"' in html
     assert "ε=0.01" in html
     assert '<details class="config-diff" open>' in html
     assert '<th class="mono">v</th>' in html

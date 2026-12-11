@@ -2,7 +2,7 @@
 <div class="table-wrap">
 <table class="compare-configs params-matrix">
   <thead><tr><th>来源</th><th>参数</th>{% for c in compare.configs %}
-    <th class="mono">{{ c.name }}</th>{% endfor %}</tr></thead>
+    <th class="mono">{% if c.label %}{{ c.label }} · {% endif %}{{ c.name }}</th>{% endfor %}</tr></thead>
   <tbody>
   {% for row in compare.params %}
     <tr><td class="source-cell small muted">{{ row.source }}</td><th class="mono">{{ row.key }}</th>{% for c in compare.configs %}

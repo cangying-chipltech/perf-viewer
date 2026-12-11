@@ -1542,6 +1542,7 @@ def _node_config_compare_view(request: Request, node: str,
     config_map = {
         cfg["config_id"]: {
             "id": cfg["config_id"], "name": cfg["config_name"],
+            "label": cfg.get("label"),
             "params": cfg.get("params") or {}, "deploy": cfg.get("deploy") or {},
             "fingerprint": cfg.get("fingerprint"),
         }
@@ -1550,6 +1551,8 @@ def _node_config_compare_view(request: Request, node: str,
     comparison["param_diff"] = deploy_compare_view(
         {"configs": config_map},
         [cfg["config_id"] for cfg in comparison["configs"]], diff=True)
+    comparison["anchor"] = "node-config-compare-" + "-".join(
+        str(cfg["config_id"]) for cfg in comparison["configs"])
     return templates.TemplateResponse(request, "node_config_compare.html", {
         "cmp": comparison,
     })
