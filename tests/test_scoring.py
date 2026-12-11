@@ -46,6 +46,56 @@ class TestRepresentatives:
         assert cell["same"]["n1"]["n_runs"] == 1
 
 
+class TestBestCompleteRecord:
+    """用于 PK 与最佳数据展示的应是同一条综合最优完整运行，而非单指标分别取最优。"""
+
+    def _seed(self, conn):
+        model, suite, cases = make_catalog(conn, case_keys=("c1",))
+        sid = make_scenario(conn, model, suite)
+        r1, _ = make_run(conn, model, suite, cases, "A", {"v": 1}, "n1",
+                         [m(10, 50)])
+        r2, _ = make_run(conn, model, suite, cases, "A", {"v": 1}, "n1",
+                         [m(20, 100)])
+        make_run(conn, model, suite, cases, "B", {"v": 2}, "n1", [m(15, 70)])
+        comp = load_comparison(conn, sid)
+        ids = {comp["configs"][cid]["name"]: cid for cid in comp["configs"]}
+        return comp, ids, r1, r2
+
+    def test_best_record_is_one_real_run_not_per_metric_best(self, conn):
+        comp, ids, r1, r2 = self._seed(conn)
+        case_out = comp["suites"][0]["cases"][0]
+        record = case_out["best_records"][ids["A"]]
+        assert record["run_id"] in (r1, r2)
+        # 单指标分别取最优会拼出 (ttft=10, tps=100)，该组合并不存在；
+        # 综合最优记录取同一条运行的完整指标向量。
+        assert record["metrics"] == {"ttft_mean_s": 10.0, "out_tps": 50.0}
+        # 历史最优仍保留在 cell 中用于范围/下钻展示。
+        assert case_out["cells"][ids["A"]]["out_tps"]["best"]["value"] == 100.0
+
+    def test_pk_best_value_uses_complete_record(self, conn):
+        comp, ids, _, _ = self._seed(conn)
+        case_out = comp["suites"][0]["cases"][0]
+        pw = next(p for p in case_out["pairwise"]
+                  if {p["a"], p["b"]} == {ids["A"], ids["B"]})
+        detail = pw["metrics"]["out_tps"]
+        # 拼接最优会得到 A=100 > B=70（胜）；完整记录 A=50 < B=70（负）。
+        expected = 0.0 if pw["a"] == ids["A"] else 1.0
+        assert detail["win_rate_best_raw"] == expected
+
+    def test_best_data_view_shows_complete_record(self, conn):
+        from app.web import best_data_view
+
+        comp, ids, r1, _ = self._seed(conn)
+        view = best_data_view(comp, ids["A"])
+        row = view[0]["cases"][0]
+        values = {key: row["metric_map"][key]["best"]["value"]
+                  for key in ("ttft_mean_s", "out_tps")}
+        assert values == {"ttft_mean_s": 10.0, "out_tps": 50.0}
+        run_ids = {row["metric_map"][key]["best"].get("run_id")
+                   for key in ("ttft_mean_s", "out_tps")}
+        assert run_ids == {r1}
+
+
 class TestPairwise:
     def _two_config(self, conn, a_nodes, b_nodes):
         model, suite, cases, sid = setup(conn)

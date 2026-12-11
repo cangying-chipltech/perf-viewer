@@ -2,7 +2,9 @@
 
 代表值口径：
 - 同节点比较 = 该节点×配置×case 全部有效运行均值。
-- 最优值比较 = 该配置跨全部节点/运行历史最好值（延迟 min、吞吐 max）。
+- 最优值比较 = 该配置在该 case 的「综合最优完整记录」：以单条运行（完整指标向量）为单位，
+  优先覆盖全部指标，再按指标权重求候选运行的加权胜率，取综合最优的一条，避免各指标分别
+  取历史最优后拼成一条并不存在的记录。
 - 失败/不完整运行（valid=0）与人工剔除（excluded=1）不参与。
 
 节点性能校正：
@@ -54,6 +56,73 @@ def _compare(a: float, b: float, direction: str, epsilon: float) -> float:
         return 0.5
     a_wins = a < b if direction == "lower" else a > b
     return 1.0 if a_wins else 0.0
+
+
+def _record_weight(metric: str, metric_weights: dict) -> float:
+    try:
+        return float(metric_weights.get(metric, 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _select_best_record(by_metric: dict, metric_defs: dict,
+                        metric_weights: dict, epsilon: float) -> dict | None:
+    """从同一配置×case 的有效运行中挑出「综合最优的完整记录」。
+
+    单指标分别取历史最优（延迟 min、吞吐 max）可能来自不同运行/节点，拼在一起并不存在
+    这样一条真实记录。这里以每条运行的完整指标向量为单位：优先覆盖全部指标，再按指标
+    权重对候选记录两两比较求加权胜率，选出综合最优的一条运行记录。
+    """
+    records: dict = {}
+    for metric, entries in by_metric.items():
+        if metric not in metric_defs:
+            continue
+        for node, value, run_id in entries:
+            record = records.setdefault(
+                run_id, {"run_id": run_id, "node": node, "metrics": {}})
+            record["metrics"][metric] = value
+    if not records:
+        return None
+    all_metrics: set = set()
+    for record in records.values():
+        all_metrics.update(record["metrics"])
+    total_weight = sum(_record_weight(metric, metric_weights) for metric in all_metrics)
+    candidates = list(records.values())
+    for record in candidates:
+        covered = sum(_record_weight(metric, metric_weights)
+                      for metric in record["metrics"])
+        record["coverage"] = (covered / total_weight) if total_weight else 1.0
+        record["complete"] = len(record["metrics"]) == len(all_metrics)
+    pool = [record for record in candidates if record["complete"]] or candidates
+    for record in pool:
+        numerator = denominator = 0.0
+        for other in pool:
+            if other is record:
+                continue
+            for metric, value in record["metrics"].items():
+                other_value = other["metrics"].get(metric)
+                if other_value is None:
+                    continue
+                weight = _record_weight(metric, metric_weights)
+                direction = metric_defs[metric]["direction"]
+                numerator += weight * _compare(value, other_value, direction, epsilon)
+                denominator += weight
+        record["score"] = (numerator / denominator) if denominator else 0.5
+    return max(pool, key=lambda record: (
+        record["score"], record["coverage"], -record["run_id"]))
+
+
+def _record_value(record: dict | None, metric: str, cell: dict | None = None,
+                  field: str = "metrics") -> float | None:
+    """优先取综合最优记录的指标值；原始值缺失时退回历史最优值。"""
+    if record:
+        value = record.get(field, {}).get(metric)
+        if value is not None:
+            return value
+    if field == "metrics" and cell:
+        best = cell.get("best") or {}
+        return best.get("value")
+    return None
 
 
 def _pair_key(a: str, b: str) -> tuple[str, str]:
@@ -451,6 +520,23 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
                     cells[cid][metric] = {"same": same, "best": best}
             metric_keys = [k for k in metric_defs if k in metric_keys]
 
+            # 每个配置在该 case 的「综合最优完整记录」：用于最优值比较与最佳数据展示，
+            # 避免把不同运行/节点的单指标最优拼成一条并不存在的记录。
+            best_records: dict = {}
+            for cid in cid_with_data:
+                record = _select_best_record(
+                    data[cid][case["id"]], metric_defs, metric_weights, epsilon)
+                if record:
+                    adjusted = {}
+                    for metric, value in record["metrics"].items():
+                        effect = suite_effects.get(metric, {})
+                        node = record["node"]
+                        if node in effect.get("known", ()):
+                            adjusted[metric] = value * math.exp(
+                                -effect.get("offset", {}).get(node, 0.0))
+                    record["adjusted"] = adjusted
+                best_records[cid] = record
+
             pairwise = []
             for ca, cb in combinations(cid_with_data, 2):
                 metric_details = {}
@@ -472,7 +558,11 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
                         })
                     wr_same = (_mean([r["score"] for r in node_results])
                                if node_results else None)
-                    wr_best_raw = _compare(a_cell["best"]["value"], b_cell["best"]["value"],
+                    a_record = best_records.get(ca)
+                    b_record = best_records.get(cb)
+                    a_best_raw = _record_value(a_record, metric, a_cell)
+                    b_best_raw = _record_value(b_record, metric, b_cell)
+                    wr_best_raw = _compare(a_best_raw, b_best_raw,
                                            direction, epsilon)
 
                     adj_results = []
@@ -514,26 +604,35 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
                         node_mode = "adjusted"
                         node_weight = w_adj * node_confidence
                         win_rate_node = wr_adj
-                        a_best_values = [a_cell["same"][r["node_a"]].get("best_adjusted")
-                                         for r in adj_results]
-                        b_best_values = [b_cell["same"][r["node_b"]].get("best_adjusted")
-                                         for r in adj_results]
-                        a_best_values = [v for v in a_best_values if v is not None]
-                        b_best_values = [v for v in b_best_values if v is not None]
-                        if a_best_values and b_best_values:
-                            a_best_adj = (min(a_best_values) if direction == "lower"
-                                          else max(a_best_values))
-                            b_best_adj = (min(b_best_values) if direction == "lower"
-                                          else max(b_best_values))
+                        a_best_adj = _record_value(a_record, metric, field="adjusted")
+                        b_best_adj = _record_value(b_record, metric, field="adjusted")
+                        if a_best_adj is not None and b_best_adj is not None:
                             win_rate_best_adj = _compare(a_best_adj, b_best_adj,
                                                          direction, epsilon)
                             win_rate_best = (node_confidence * win_rate_best_adj
                                              + (1 - node_confidence) * wr_best_raw)
                             best_mode = "adjusted_blend"
                         else:
-                            win_rate_best = wr_best_raw
-                            win_rate_best_adj = None
-                            best_mode = "raw"
+                            a_best_values = [a_cell["same"][r["node_a"]].get("best_adjusted")
+                                             for r in adj_results]
+                            b_best_values = [b_cell["same"][r["node_b"]].get("best_adjusted")
+                                             for r in adj_results]
+                            a_best_values = [v for v in a_best_values if v is not None]
+                            b_best_values = [v for v in b_best_values if v is not None]
+                            if a_best_values and b_best_values:
+                                a_best_adj = (min(a_best_values) if direction == "lower"
+                                              else max(a_best_values))
+                                b_best_adj = (min(b_best_values) if direction == "lower"
+                                              else max(b_best_values))
+                                win_rate_best_adj = _compare(a_best_adj, b_best_adj,
+                                                             direction, epsilon)
+                                win_rate_best = (node_confidence * win_rate_best_adj
+                                                 + (1 - node_confidence) * wr_best_raw)
+                                best_mode = "adjusted_blend"
+                            else:
+                                win_rate_best = wr_best_raw
+                                win_rate_best_adj = None
+                                best_mode = "raw"
                     else:
                         node_mode = None
                         node_weight = 0.0
@@ -583,6 +682,7 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
                 "case": case,
                 "metric_keys": metric_keys,
                 "cells": cells,
+                "best_records": best_records,
                 "pairwise": pairwise,
                 "configs_with_data": cid_with_data,
                 "repro": {cid: repro_by_case.get((cid, case["id"]))

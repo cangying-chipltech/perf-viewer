@@ -76,7 +76,8 @@
     {% if bd.focus_rank %}（排名 #{{ bd.focus_rank }}）{% endif %}。
     全局最佳配置未参与本套件；其余测试项缺失时回退到本套件排名靠前的配置。</p>
   {% endif %}
-  <p class="muted small">单元格为各指标最佳值，范围与 n runs 显示在单元格内。
+  <p class="muted small">每个 case 取一条「综合最优的完整运行记录」：最佳值来自同一次运行，
+    避免把不同运行/节点的单指标最优拼在一起。历史范围与 n runs 显示在单元格内。
     点击 case 下的「节点执行数据」可展开或收起该用例各节点的记录与复现入口。</p>
   <details class="case-filter">
     <summary>case 过滤（{{ bd.cases | length }}）</summary>
@@ -127,6 +128,9 @@
           <span class="mono"><strong>{{ m.best.value | fmt }}</strong>{% if m.fallback %}<sup>*</sup>{% endif %}</span>
           <div class="muted small">[{{ m.best.min | fmt }}, {{ m.best.max | fmt }}] · {{ m.best.n_runs }} runs
           </div>
+          {% if m.best.run_id %}
+          <div class="muted small">记录 #{{ m.best.run_id }}</div>
+          {% endif %}
           {% endif %}
         </td>
         {% endfor %}

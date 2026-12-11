@@ -154,10 +154,14 @@ def build_table(comp: dict, suite_out: dict, mode: str) -> list[dict]:
                     continue
                 if mode == "best":
                     rep = cell["best"]
-                    value = rep["value"]
-                    n_label = f"{rep['n_runs']} runs"
+                    record = (case_out.get("best_records") or {}).get(cid)
+                    record_value = (record or {}).get("metrics", {}).get(metric)
+                    value = record_value if record_value is not None else rep["value"]
+                    n_label = (f"记录 #{record['run_id']} · {rep['n_runs']} runs"
+                               if record_value is not None else f"{rep['n_runs']} runs")
                     rng = (rep["min"], rep["max"])
-                    run_ids = rep["run_ids"]
+                    run_ids = ([record["run_id"]] if record_value is not None
+                               else rep["run_ids"])
                     node_mode = None
                     adjusted_value = None
                 elif mode == "adjusted":
@@ -554,10 +558,13 @@ def chart_payload(comp: dict, suite_out: dict) -> dict:
                 node_reps = list(cell["same"].values())
                 adjusted = [r["adjusted"] for r in node_reps
                             if r.get("adjusted") is not None]
+                record = (case_out.get("best_records") or {}).get(cid)
+                record_value = (record or {}).get("metrics", {}).get(metric)
                 series.append({
                     "config_id": cid,
                     "name": configs[cid]["name"],
-                    "best": cell["best"]["value"],
+                    "best": (record_value if record_value is not None
+                             else cell["best"]["value"]),
                     "node_mean": sum(r["value"] for r in node_reps) / len(node_reps),
                     "adjusted_mean": (sum(adjusted) / len(adjusted)) if adjusted else None,
                 })
@@ -594,6 +601,22 @@ def best_config_view(scenario: dict, comp: dict, selected: dict | None,
         return {"config": _as_config_view(cfg), "origin": "single",
                 "badge": "recommended", "badge_text": "仅一套配置 · 待补充对比"}
     return None
+
+
+def _record_best_cell(case_out: dict, cid: int, metric: str) -> dict:
+    """综合最优完整记录在该指标上的取值；无记录时退回历史最优。"""
+    cell = case_out["cells"].get(cid, {}).get(metric)
+    if not cell:
+        return {}
+    record = (case_out.get("best_records") or {}).get(cid)
+    value = (record or {}).get("metrics", {}).get(metric)
+    if value is None:
+        return cell["best"]
+    best = dict(cell["best"])
+    best["value"] = value
+    best["run_ids"] = [record["run_id"]]
+    best["node"] = record["node"]
+    return best
 
 
 def build_best_basis(comp: dict, focus_id: int) -> list[dict]:
@@ -673,8 +696,8 @@ def build_best_basis(comp: dict, focus_id: int) -> list[dict]:
                         "metric_score": metric_score, "weight": detail["weight"],
                         "nodes": nodes, "adj_nodes": adj_nodes,
                         "best_mark": _mark(wr_best),
-                        "focus_best": case_out["cells"][focus_id][mkey]["best"],
-                        "other_best": case_out["cells"][other_id][mkey]["best"],
+                        "focus_best": _record_best_cell(case_out, focus_id, mkey),
+                        "other_best": _record_best_cell(case_out, other_id, mkey),
                     })
                 case_score = pw["case_score"] if focus_is_a else pw["case_score_b"]
                 case_weight = case_out["case"]["weight"]
@@ -706,7 +729,8 @@ def page_index(request: Request):
 def best_data_view(comp: dict, cfg_id: int) -> list[dict]:
     """最佳配置的当前最佳数据：逐 suite/case/metric 展示。
 
-    case/指标缺失时回退到排名靠前的其他配置，并标明数据来源；不要求用例全覆盖。
+    每个 case 只取一条配置的「综合最优完整记录」的指标值，避免把不同运行/节点的单指标
+    最优拼成一行；focus 配置缺该 case 时才整体回退到排名靠前的其他配置（同一条记录）。
     """
     out = []
     configs = comp["configs"]
@@ -720,32 +744,41 @@ def best_data_view(comp: dict, cfg_id: int) -> list[dict]:
         suite_metric_keys = set()
         for case_out in suite_out["cases"]:
             suite_metric_keys.update(case_out.get("metric_keys") or [])
+        preferred = [focus_id] + [cid for cid in order if cid != focus_id]
         cases = []
         for case_out in suite_out["cases"]:
             cells = case_out["cells"]
-            own = cells.get(focus_id) or {}
+            records = case_out.get("best_records") or {}
+            case_metric_keys = case_out["metric_keys"]
+            # 优先选指标覆盖完整的记录；没有完整记录时退回覆盖最多的记录。
+            with_record = [cid for cid in preferred if records.get(cid)]
+            complete = [cid for cid in with_record
+                        if all(key in records[cid]["metrics"] for key in case_metric_keys)]
+            pool = complete or with_record
+            source_id = pool[0] if pool else next(
+                (cid for cid in preferred if cells.get(cid)), None)
+            if source_id is None:
+                continue
+            record = records.get(source_id)
             metrics = []
-            for key in case_out["metric_keys"]:
-                cell = own.get(key)
-                source_id, fallback = focus_id, False
-                if not cell:
-                    for cid in order:
-                        if cid == focus_id:
-                            continue
-                        candidate = cells.get(cid, {}).get(key)
-                        if candidate:
-                            cell = candidate
-                            source_id = cid
-                            fallback = True
-                            break
+            for key in case_metric_keys:
+                cell = cells.get(source_id, {}).get(key)
                 if not cell:
                     metrics.append({"key": key, "def": comp["metric_defs"][key],
                                     "missing": True})
                     continue
+                best = dict(cell["best"])
+                record_value = (record or {}).get("metrics", {}).get(key)
+                if record_value is not None:
+                    best["value"] = record_value
+                    best["run_id"] = record["run_id"]
+                    best["run_ids"] = [record["run_id"]]
+                    best["node"] = record["node"]
                 metrics.append({
                     "key": key, "def": comp["metric_defs"][key],
-                    "best": cell["best"], "same": cell["same"],
-                    "missing": False, "fallback": fallback,
+                    "best": best, "same": cell["same"],
+                    "missing": False, "fallback": source_id != focus_id,
+                    "record": record_value is not None,
                     "source_config_id": source_id,
                     "source_config_name": configs[source_id]["name"],
                     "source_rank": rank_by_id.get(source_id),
@@ -754,34 +787,23 @@ def best_data_view(comp: dict, cfg_id: int) -> list[dict]:
                     or {metric["key"] for metric in metrics} != suite_metric_keys):
                 continue
             sources = []
-            seen_sources = set()
-            source_config_ids: list[int] = []
+            if source_id != focus_id:
+                sources.append({"id": source_id, "name": configs[source_id]["name"],
+                                "rank": rank_by_id.get(source_id)})
             repro = case_out.get("repro") or {}
+            source_configs = ([{"id": source_id, "name": configs[source_id]["name"]}]
+                              if source_id in configs else [])
             seen_repro = set()
             for metric in metrics:
-                if metric.get("missing"):
-                    continue
-                source_id = metric.get("source_config_id")
-                if source_id is not None and source_id not in source_config_ids:
-                    source_config_ids.append(source_id)
                 metric["repro"] = repro.get(source_id)
                 if metric["repro"] and source_id not in seen_repro:
                     seen_repro.add(source_id)
                     metric["repro_show"] = True
-                if not metric.get("fallback"):
-                    continue
-                key = (metric.get("source_config_id"), metric.get("source_config_name"),
-                       metric.get("source_rank"))
-                if key not in seen_sources:
-                    seen_sources.add(key)
-                    sources.append({"id": key[0], "name": key[1], "rank": key[2]})
             cases.append({"case": case_out["case"], "metrics": metrics,
                           "metric_map": {m["key"]: m for m in metrics},
                           "fallback_sources": sources,
-                          "source_configs": [
-                              {"id": cid, "name": configs[cid]["name"]}
-                              for cid in source_config_ids if cid in configs
-                          ],
+                          "source_configs": source_configs,
+                          "best_record": record,
                           "missing": not any(not m.get("missing") for m in metrics)})
         if not cases:
             continue
@@ -1208,14 +1230,21 @@ def partial_pk_case(request: Request, scenario_id: int, case: int = Query(...),
                    if {p["a"], p["b"]} == {pk_a, pk_b}), None)
         for key in case_out["metric_keys"]:
             ca, cb = cell_a.get(key), cell_b.get(key)
-            def rep(cell):
-                if not cell:
-                    return None, None
-                means = [r["value"] for r in cell["same"].values()]
-                return cell["best"]["value"], (sum(means) / len(means) if means else None)
+            records = case_out.get("best_records") or {}
 
-            a_best, a_mean = rep(ca)
-            b_best, b_mean = rep(cb)
+            def rep(cell, cid):
+                if not cell:
+                    return None, None, None
+                means = [r["value"] for r in cell["same"].values()]
+                mean = sum(means) / len(means) if means else None
+                record = records.get(cid)
+                value = (record or {}).get("metrics", {}).get(key)
+                if value is None:
+                    return cell["best"]["value"], mean, None
+                return value, mean, {"run_id": record["run_id"], "node": record["node"]}
+
+            a_best, a_mean, a_record = rep(ca, pk_a)
+            b_best, b_mean, b_record = rep(cb, pk_b)
             detail = (pw or {}).get("metrics", {}).get(key)
             score = None
             if detail:
@@ -1223,8 +1252,9 @@ def partial_pk_case(request: Request, scenario_id: int, case: int = Query(...),
                          if pw["a"] == pk_a else detail.get("metric_score_b"))
             metrics.append({
                 "key": key, "def": comp["metric_defs"][key],
-                "a_best": a_best, "a_mean": a_mean,
-                "b_best": b_best, "b_mean": b_mean, "score": score,
+                "a_best": a_best, "a_mean": a_mean, "a_record": a_record,
+                "b_best": b_best, "b_mean": b_mean, "b_record": b_record,
+                "score": score,
             })
     case_params = {}
     if case_row and case_row["params"]:

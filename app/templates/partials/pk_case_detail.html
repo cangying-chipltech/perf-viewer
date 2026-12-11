@@ -45,14 +45,14 @@
         {% if m.a_best is not none and a %}<a href="#" class="pk-cell pk-detail-link"
            hx-get="/partials/scenarios/{{ scenario_id }}/drilldown?case={{ case.id }}&metric={{ m.key }}&config={{ a.id }}&mode=same-node"
            hx-target="#case-drilldown-{{ case.id }}" hx-swap="innerHTML"
-           title="查看 A 在该测试项的运行详情">{{ m.a_best | fmt }}</a>
+           title="A 综合最优完整记录{% if m.a_record %} #{{ m.a_record.run_id }}{% endif %}；点击查看该测试项的运行详情">{{ m.a_best | fmt }}</a>
         {% else %}{{ m.a_best | fmt }}{% endif %}</td>{% endfor %}</tr>
       <tr><th>A 均值</th>{% for m in metrics %}<td>{{ m.a_mean | fmt }}</td>{% endfor %}</tr>
       <tr><th>B 最佳</th>{% for m in metrics %}<td>
         {% if m.b_best is not none and b %}<a href="#" class="pk-cell pk-detail-link"
            hx-get="/partials/scenarios/{{ scenario_id }}/drilldown?case={{ case.id }}&metric={{ m.key }}&config={{ b.id }}&mode=same-node"
            hx-target="#case-drilldown-{{ case.id }}" hx-swap="innerHTML"
-           title="查看 B 在该测试项的运行详情">{{ m.b_best | fmt }}</a>
+           title="B 综合最优完整记录{% if m.b_record %} #{{ m.b_record.run_id }}{% endif %}；点击查看该测试项的运行详情">{{ m.b_best | fmt }}</a>
         {% else %}{{ m.b_best | fmt }}{% endif %}</td>{% endfor %}</tr>
       <tr><th>B 均值</th>{% for m in metrics %}<td>{{ m.b_mean | fmt }}</td>{% endfor %}</tr>
       <tr><th>A 得分</th>{% for m in metrics %}<td>{{ m.score | fmt }}</td>{% endfor %}</tr>
