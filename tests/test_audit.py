@@ -1,6 +1,6 @@
 import json
 
-from app.audit import deploy_audit, recompute_config_identity
+from app.audit import deploy_audit, recompute_config_identity, split_mismatched_runs
 from app.entities import config_identity, register_config
 from tests.conftest import make_catalog, make_scenario
 
@@ -34,6 +34,11 @@ class TestConfigIdentity:
         b, _ = config_identity(PARAMS, {"serve_cmd": BASE_SERVE, "env": {"X": "2"}})
         assert a != b
 
+    def test_env_values_keep_leading_zeros_in_identity(self):
+        a, _ = config_identity(PARAMS, {"serve_cmd": BASE_SERVE, "env": {"X": "1"}})
+        b, _ = config_identity(PARAMS, {"serve_cmd": BASE_SERVE, "env": {"X": "001"}})
+        assert a != b
+
     def test_secret_flags_ignored(self):
         a, _ = config_identity(PARAMS, {"serve_cmd": BASE_SERVE + " --api-key one"})
         b, _ = config_identity(PARAMS, {"serve_cmd": BASE_SERVE + " --api-key two"})
@@ -53,10 +58,13 @@ class TestConfigIdentity:
 
 
 def _insert_run(conn, model, suite, cases, cfg_id, metrics, node="n1",
-                deploy=None, scenario_id=None):
+                deploy=None, scenario_id=None, params=None, config_name="c"):
     from app.entities import register_node
     node_row = register_node(conn, node)
-    manifest = {"import_manifest": {"config": {"deploy": deploy or {}}}}
+    config = {"name": config_name, "deploy": deploy or {}}
+    if params is not None:
+        config["params"] = params
+    manifest = {"import_manifest": {"config": config}}
     cur = conn.execute(
         "INSERT INTO run(model_id, config_id, node_id, suite_id, backend, valid, excluded,"
         " manifest, scenario_id) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -201,3 +209,34 @@ class TestDeployAudit:
         resp = client.get(f"/models/{model['name']}/scenarios/{sid}/compare")
         assert resp.status_code == 200
         assert "部署记录不一致" in resp.text
+
+
+class TestSplitMismatchedRuns:
+    def test_splits_run_whose_env_was_collapsed(self, conn):
+        model, suite, cases = make_catalog(conn)
+        sid = make_scenario(conn, model, suite, name="场景")
+        cfg, _ = register_config(conn, model["id"], "zero-one", PARAMS,
+                                 deploy={"serve_cmd": NONE_SERVE,
+                                         "env": {"TEST_HBM": "001"}})
+        conn.execute("UPDATE scenario SET config_ids = ? WHERE id = ?",
+                     (json.dumps([cfg["id"]]), sid))
+        run_id = _insert_run(conn, model, suite, cases, cfg["id"], [{"x": 1}],
+                             deploy={"serve_cmd": NONE_SERVE,
+                                     "env": {"TEST_HBM": "1"}},
+                             scenario_id=sid, params=PARAMS, config_name="one")
+
+        report = split_mismatched_runs(conn)
+
+        assert [item["run"] for item in report["split_runs"]] == [run_id]
+        moved = conn.execute("SELECT config_id FROM run WHERE id = ?",
+                             (run_id,)).fetchone()["config_id"]
+        assert moved != cfg["id"]
+        moved_deploy = json.loads(conn.execute(
+            "SELECT deploy FROM config_set WHERE id = ?", (moved,)).fetchone()["deploy"])
+        assert moved_deploy["env"] == {"TEST_HBM": "1"}
+        old_deploy = json.loads(conn.execute(
+            "SELECT deploy FROM config_set WHERE id = ?", (cfg["id"],)).fetchone()["deploy"])
+        assert old_deploy["env"] == {"TEST_HBM": "001"}
+        scenario = conn.execute("SELECT config_ids FROM scenario WHERE id = ?",
+                                (sid,)).fetchone()
+        assert json.loads(scenario["config_ids"]) == [cfg["id"], moved]

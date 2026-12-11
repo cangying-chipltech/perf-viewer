@@ -13,7 +13,7 @@ FULL_DECODE_ONLY 改成 NONE）但声明参数相同的导入会命中同一个�
 import json
 
 from .entities import (_merge_deploy, config_identity, normalize_deploy,
-                       normalize_docker_image, serve_params)
+                       normalize_docker_image, register_config, serve_params)
 
 REDACTED = "***"
 
@@ -160,6 +160,77 @@ def _rewrite_scenario_config_ids(conn, dropped: int, kept: int) -> None:
                  (kept, dropped))
     conn.execute("UPDATE best_history SET new_config_id = ? WHERE new_config_id = ?",
                  (kept, dropped))
+
+
+def _run_config(manifest_json: str) -> tuple[str, dict, dict] | None:
+    """The configuration an import declared for its run: (name, params, deploy)."""
+    try:
+        manifest = json.loads(manifest_json or "{}")
+    except json.JSONDecodeError:
+        return None
+    cfg = ((manifest.get("import_manifest") or {}).get("config"))
+    if not isinstance(cfg, dict) or cfg.get("params") is None:
+        return None
+    deploy = cfg.get("deploy")
+    if not isinstance(deploy, dict) or not deploy:
+        return None
+    name = cfg.get("name")
+    return (name if isinstance(name, str) and name else "配置", cfg["params"], deploy)
+
+
+def _append_scenario_config_id(conn, existing: int, added: int) -> None:
+    """Keep a split-off configuration visible in scenarios that listed the old one."""
+    for row in conn.execute("SELECT id, config_ids FROM scenario").fetchall():
+        try:
+            values = json.loads(row["config_ids"] or "[]")
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(values, list):
+            continue
+        try:
+            ids = [int(value) for value in values]
+        except (TypeError, ValueError):
+            continue
+        if existing not in ids or added in ids:
+            continue
+        values.append(added)
+        conn.execute("UPDATE scenario SET config_ids = ? WHERE id = ?",
+                     (json.dumps(values, ensure_ascii=False), row["id"]))
+
+
+def split_mismatched_runs(conn) -> dict:
+    """Move runs to their own configuration when their recorded deploy disagrees.
+
+    Older identity rules collapsed environment values such as ``1`` and ``001``
+    (numeric coercion), so distinct deployments shared one config row and every
+    run page rendered the last imported environment. Re-register each mismatched
+    run from its own import manifest, which splits the config again without
+    losing history.
+    """
+    rows = conn.execute(
+        "SELECT r.id, r.model_id, r.config_id, r.manifest,"
+        " c.deploy AS config_deploy FROM run r"
+        " JOIN config_set c ON c.id = r.config_id ORDER BY r.id").fetchall()
+    report = {"split_runs": [], "created_configs": 0}
+    for row in rows:
+        comparison = _compare(json.loads(row["config_deploy"] or "{}"),
+                              _run_deploy(row["manifest"]))
+        if not comparison["evidence"] or comparison["ok"]:
+            continue
+        run_config = _run_config(row["manifest"])
+        if run_config is None:
+            continue
+        name, params, deploy = run_config
+        cfg, created = register_config(conn, row["model_id"], name, params, deploy=deploy)
+        if cfg["id"] == row["config_id"]:
+            continue
+        conn.execute("UPDATE run SET config_id = ? WHERE id = ?",
+                     (cfg["id"], row["id"]))
+        _append_scenario_config_id(conn, row["config_id"], cfg["id"])
+        report["created_configs"] += 1 if created else 0
+        report["split_runs"].append({
+            "run": row["id"], "from": row["config_id"], "to": cfg["id"]})
+    return report
 
 
 def recompute_config_identity(conn) -> dict:

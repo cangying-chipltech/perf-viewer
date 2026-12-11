@@ -227,7 +227,12 @@ def normalize_docker_image(cmd: Any) -> str:
 
 
 def _identity_env(env: Any) -> dict:
-    """Environment variables that carry information; ``***`` means "redacted/unknown"."""
+    """Environment variables that carry information; ``***`` means "redacted/unknown".
+
+    Values stay literal strings: ``1`` and ``001`` (or ``1`` and ``1.0``) are
+    different environment values, so numeric coercion would collapse two distinct
+    deployments into one configuration.
+    """
     if not isinstance(env, dict):
         return {}
     out = {}
@@ -235,7 +240,7 @@ def _identity_env(env: Any) -> dict:
         text = str(value)
         if text == "***":
             continue
-        out[str(key)] = _scalar(text)
+        out[str(key)] = text
     return out
 
 

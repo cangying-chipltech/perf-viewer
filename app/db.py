@@ -4,7 +4,7 @@ from pathlib import Path
 
 from . import config
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 MIGRATIONS: dict[int, list[str]] = {
     2: [
@@ -27,6 +27,7 @@ MIGRATIONS: dict[int, list[str]] = {
         "ALTER TABLE scenario ADD COLUMN config_ids TEXT NOT NULL DEFAULT '[]'",
     ],
     8: [],
+    9: [],
 }
 
 
@@ -135,12 +136,14 @@ def init_db() -> None:
                     conn.execute(stmt)
             _backfill_run_scenarios(conn)
             assign_legacy_scenarios(conn)
-            if version < 8:
+            if version < 9:
                 # Configuration identity now covers the deployment record as well
-                # (serve flags + env), so legacy fingerprints must be recomputed
-                # and run signatures follow them.
-                from .audit import recompute_config_identity
+                # (serve flags + env), and environment values are no longer
+                # numerically coerced, so legacy fingerprints must be recomputed
+                # and runs whose recorded deploy disagrees must be split back out.
+                from .audit import recompute_config_identity, split_mismatched_runs
                 from .importer import refresh_run_signatures
+                split_mismatched_runs(conn)
                 recompute_config_identity(conn)
                 refresh_run_signatures(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

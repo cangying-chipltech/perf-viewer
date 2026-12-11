@@ -81,3 +81,13 @@ class TestConfigDedup:
         c1, _ = register_config(conn, model["id"], "a", {"tp": 8})
         c2, _ = register_config(conn, model["id"], "b", {"tp": 16})
         assert c1["id"] != c2["id"]
+
+    def test_env_leading_zero_is_a_distinct_config(self, conn):
+        model = resolve_model(conn, "m")
+        c1, created1 = register_config(
+            conn, model["id"], "one", {"tp": 8}, deploy={"env": {"X": "1"}})
+        c2, created2 = register_config(
+            conn, model["id"], "zero-one", {"tp": 8}, deploy={"env": {"X": "001"}})
+        assert created1 is True
+        assert created2 is True
+        assert c1["id"] != c2["id"]
