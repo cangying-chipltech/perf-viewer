@@ -493,10 +493,12 @@ def node_configs(conn, node_label: str) -> dict | None:
 
 
 def node_config_comparison(conn, node_label: str,
-                           config_ids: list[int]) -> dict | None:
+                           config_ids: list[int],
+                           base_id: int | None = None) -> dict | None:
     """同一节点上所选配置的逐 case/指标对比。
 
     配置值 = 该节点上该配置的全部有效 run 均值（跨其覆盖的场景合并）。
+    base_id 指定百分比差值的基线配置，缺省用第一个所选配置。
     """
     ids = list(dict.fromkeys(int(cid) for cid in config_ids))
     if len(ids) < 2:
@@ -508,6 +510,11 @@ def node_config_comparison(conn, node_label: str,
     missing = [cid for cid in ids if cid not in by_id]
     if missing:
         raise ValueError("所选配置在该节点没有运行数据")
+    if base_id is not None:
+        base_id = int(base_id)
+        if base_id not in ids:
+            raise ValueError("基线配置必须在所选配置中")
+    base_id = base_id if base_id is not None else ids[0]
     configs = [by_id[cid] for cid in ids]
     empty = [c["config_name"] for c in configs if not c["valid_run_count"]]
     if empty:
@@ -609,6 +616,15 @@ def node_config_comparison(conn, node_label: str,
                     "mean": sum(raw) / len(raw), "n": len(raw),
                     "min": min(raw), "max": max(raw),
                 }
+            base_cid = (base_id if base_id in stats
+                        else next((cid for cid in ids if cid in stats), None))
+            base_mean = stats[base_cid]["mean"] if base_cid is not None else None
+            for stat in stats.values():
+                if base_mean is None or abs(base_mean) < 1e-12:
+                    stat["rel"] = None
+                else:
+                    stat["rel"] = (stat["mean"] - base_mean) / abs(base_mean)
+            rel_base_label = config_labels.get(base_cid) if base_cid else None
             best: list[int] = []
             tie = False
             if len(stats) >= 2:
@@ -629,6 +645,7 @@ def node_config_comparison(conn, node_label: str,
             metric_views.append({
                 "key": mk, "def": metric_def, "by_config": stats,
                 "best": [] if tie else best, "tie": tie,
+                "rel_base_label": rel_base_label,
                 "comparable": len(stats) >= 2,
             })
         if metric_views:
@@ -639,5 +656,5 @@ def node_config_comparison(conn, node_label: str,
         "config_labels": config_labels, "config_names": config_names,
         "cases": case_views, "wins": wins, "ties": ties,
         "compared": compared, "epsilon": epsilon,
-        "model_name": configs[0]["model_name"],
+        "model_name": configs[0]["model_name"], "base_id": base_id,
     }

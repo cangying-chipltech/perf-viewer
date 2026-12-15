@@ -33,6 +33,13 @@
 <p class="notice">两条记录来自不同 suite，case 仅按 case key 对齐，参数可能不一致，请结合参数判断可比性。</p>
 {% endif %}
 
+<h2>A/B 配置差异</h2>
+{% if cmp.param_diff %}
+{% include "partials/config_diff.html" %}
+{% else %}
+<p class="notice">两条记录使用同一配置，参数与部署信息一致。</p>
+{% endif %}
+
 {% if cmp.compared %}
 <p class="notice">
   共同 case {{ cmp.shared_cases }} 个 · 可比指标 {{ cmp.compared }} 项 ·

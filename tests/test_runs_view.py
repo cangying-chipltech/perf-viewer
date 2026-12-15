@@ -38,6 +38,16 @@ def test_run_compare_marks_better_metric(client):
     assert "TTFT 均值" in html
     assert "输出吞吐" in html
     assert "A 更优" in html
+
+
+def test_run_compare_shows_config_diff(client):
+    with get_db() as conn:
+        r1, r2, _ = _seed(conn)
+    html = client.get(f"/runs/compare?a={r1}&b={r2}").text
+    assert "A/B 配置差异" in html
+    assert "A · cfg-a" in html
+    assert "B · cfg-b" in html
+    assert '<th class="mono">v</th>' in html
     assert "B 更优" in html
     assert html.count("value-cell better") >= 2
 
@@ -179,6 +189,27 @@ def test_node_config_compare_renders_config_winners(client):
     assert '<details class="config-diff" open>' in html
     assert '<th class="mono">v</th>' in html
     assert "部署信息对比" in html
+    assert "+100.0% vs C1" in html
+    assert '<div class="muted small">基准</div>' in html
+    assert 'name="base"' in html
+    assert '<span class="badge">基线</span>' in html
+
+
+def test_node_config_compare_supports_baseline_selection(client):
+    with get_db() as conn:
+        s1, s2, cfg_a, cfg_b = _node_config_seed(conn)
+    html = client.get(
+        "/runs/configs/compare?node=node-A"
+        f"&config={cfg_a}&config={cfg_b}&base={cfg_b}").text
+    assert "-50.0% vs C2" in html
+    assert '<div class="muted small">基准</div>' in html
+    assert f'<option value="{cfg_b}" selected>C2 · cfg-b</option>' in html
+    assert "-50.0% vs C1" not in html
+    bad = client.get(
+        "/runs/configs/compare?node=node-A"
+        f"&config={cfg_a}&config={cfg_b}&base=999999")
+    assert bad.status_code == 400
+    assert "基线配置必须在所选配置中" in bad.json()["detail"]
 
 
 def test_node_config_compare_validates_selection(client):

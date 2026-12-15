@@ -1495,6 +1495,19 @@ def page_run_compare(request: Request, a: int = Query(...), b: int = Query(...))
         comparison = run_comparison(conn, a, b)
     if not comparison:
         raise HTTPException(404, "运行记录不存在")
+    config_map = {}
+    for label, run in (("A", comparison["a"]), ("B", comparison["b"])):
+        cfg = run.get("config")
+        if not cfg:
+            continue
+        config_map.setdefault(cfg["id"], {
+            "id": cfg["id"], "name": cfg.get("name"), "label": label,
+            "params": cfg.get("params") or {}, "deploy": cfg.get("deploy") or {},
+            "fingerprint": cfg.get("fingerprint"),
+        })
+    if len(config_map) > 1:
+        comparison["param_diff"] = deploy_compare_view(
+            {"configs": config_map}, list(config_map), diff=True)
     return templates.TemplateResponse(request, "run_compare.html", {
         "cmp": comparison,
     })
@@ -1528,13 +1541,14 @@ def legacy_node_scenarios(request: Request):
 
 
 def _node_config_compare_view(request: Request, node: str,
-                              config: list[int] | None):
+                              config: list[int] | None,
+                              base: int | None = None):
     ids = config or []
     if len(set(ids)) < 2:
         raise HTTPException(400, "至少选择两个配置")
     with get_db() as conn:
         try:
-            comparison = node_config_comparison(conn, node, ids)
+            comparison = node_config_comparison(conn, node, ids, base)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
     if not comparison:
@@ -1561,8 +1575,9 @@ def _node_config_compare_view(request: Request, node: str,
 @router.get("/runs/configs/compare")
 def page_node_config_compare(
         request: Request, node: str = Query(...),
-        config: list[int] | None = Query(default=None)):
-    return _node_config_compare_view(request, node, config)
+        config: list[int] | None = Query(default=None),
+        base: int | None = Query(default=None)):
+    return _node_config_compare_view(request, node, config, base)
 
 
 @router.get("/runs/scenarios/compare")

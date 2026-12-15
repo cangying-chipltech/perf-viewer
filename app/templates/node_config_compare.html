@@ -13,6 +13,20 @@
   模型 {{ cmp.model_name }} · 共 {{ cmp.configs | length }} 个配置参与对比。
 </p>
 
+<form method="get" action="/runs/configs/compare" class="inline-form baseline-form">
+  <input type="hidden" name="node" value="{{ cmp.node.label }}">
+  {% for cfg in cmp.configs %}<input type="hidden" name="config" value="{{ cfg.config_id }}">{% endfor %}
+  <label>基线配置
+    <select name="base">
+      {% for cfg in cmp.configs %}
+      <option value="{{ cfg.config_id }}" {% if cfg.config_id == cmp.base_id %}selected{% endif %}>{{ cfg.label }} · {{ cfg.config_name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">应用基线</button>
+  <span class="muted small">百分比差值与「基准」标记以此配置为参照。</span>
+</form>
+
 {% if cmp.compared %}
 <p class="notice">
   可比指标 {{ cmp.compared }} 项 · 持平 {{ cmp.ties }} 项 ·
@@ -28,7 +42,7 @@
 {% endif %}
 
 <h2>逐 case 配置对比</h2>
-<p class="muted small">单元格为该配置在该节点全部有效 run 的均值，括号内为 run 数；同一配置跨所选场景合并。仅同一 case 参数完全一致时对齐。</p>
+<p class="muted small">单元格为该配置在该节点全部有效 run 的均值，括号内为 run 数；同一配置跨所选场景合并。仅同一 case 参数完全一致时对齐。百分比为相对基线配置（默认 C1，可切换，缺失时取首个有数据的配置）的差值，正值表示数值更大。</p>
 {% if not cmp.cases %}
 <p class="empty">暂无可比数据。</p>
 {% else %}
@@ -55,6 +69,7 @@
     {% for cfg in cmp.configs %}
     <th>
       <span class="mono">{{ cfg.label }}</span>
+      {% if cfg.config_id == cmp.base_id %}<span class="badge">基线</span>{% endif %}
       <div class="muted small">{{ cfg.run_count }} runs{% if cfg.scenario_names %} · {{ cfg.scenario_names | join('、') }}{% endif %}</div>
     </th>
     {% endfor %}
@@ -80,6 +95,10 @@
       {% set v = m.by_config.get(cfg.config_id) %}
       <td class="value-cell{% if cfg.config_id in m.best %} better{% endif %}">
         {% if v %}{{ v.mean | fmt }} <span class="muted small">n={{ v.n }}</span>
+        {% if v.rel is not none %}
+        {% if cfg.label == m.rel_base_label %}<div class="muted small">基准</div>
+        {% else %}<div class="muted small" title="相对 {{ m.rel_base_label }} 的差值百分比（正值表示数值更大）">{{ v.rel | pct }} vs {{ m.rel_base_label }}</div>{% endif %}
+        {% endif %}
         {% else %}<span class="muted">—</span>{% endif %}
       </td>
       {% endfor %}
