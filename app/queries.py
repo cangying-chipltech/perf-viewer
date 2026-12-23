@@ -272,9 +272,13 @@ def comparison_view(conn, scenario_id: int, suite_id: int | None, mode: str,
     return data
 
 
-def runs_by_node(conn, limit: int | None = None, offset: int = 0) -> dict:
-    """运行记录按节点分组；可按导入顺序分页，供节点视角页面使用。"""
-    total = conn.execute("SELECT COUNT(*) AS n FROM run").fetchone()["n"]
+def runs_by_node(conn, limit: int | None = None, offset: int = 0,
+                 node_label: str | None = None) -> dict:
+    """运行记录按节点分组；可按节点过滤并按导入顺序分页，供节点视角页面使用。"""
+    where = " WHERE n.label = ?" if node_label else ""
+    total = conn.execute(
+        "SELECT COUNT(*) AS n FROM run r JOIN node n ON n.id = r.node_id" + where,
+        (node_label,) if node_label else ()).fetchone()["n"]
     sql = (
         "SELECT r.id, r.started_at, r.ended_at, r.valid, r.excluded, r.backend,"
         " r.worker_label, r.batch_id, r.scenario_id,"
@@ -291,8 +295,9 @@ def runs_by_node(conn, limit: int | None = None, offset: int = 0) -> dict:
         " JOIN node n ON n.id = r.node_id"
         " JOIN suite su ON su.id = r.suite_id"
         " LEFT JOIN scenario s ON s.id = r.scenario_id"
+        + where +
         " ORDER BY r.id DESC")
-    params: list = []
+    params: list = [node_label] if node_label else []
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params.extend([limit, offset])
@@ -480,7 +485,8 @@ def node_configs(conn, node_label: str) -> dict | None:
         " JOIN suite su ON su.id = r.suite_id"
         " WHERE n.label = ?"
         " GROUP BY cfg.id, cfg.name, cfg.model_id, m.name"
-        " ORDER BY m.name, cfg.name", (node_label,)).fetchall()
+        " ORDER BY (last_at IS NULL), last_at DESC, m.name, cfg.name",
+        (node_label,)).fetchall()
     configs = []
     for row in rows:
         item = dict(row)

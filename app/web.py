@@ -1473,17 +1473,24 @@ RUNS_PAGE_SIZE = 200
 
 
 @router.get("/runs")
-def page_runs(request: Request, page: int = Query(default=1, ge=1)):
+def page_runs(request: Request, page: int = Query(default=1, ge=1),
+              node: str | None = Query(default=None)):
     offset = (page - 1) * RUNS_PAGE_SIZE
     with get_db() as conn:
-        data = runs_by_node(conn, limit=RUNS_PAGE_SIZE, offset=offset)
+        node_options = [dict(r) for r in conn.execute(
+            "SELECT id, label, description FROM node ORDER BY label").fetchall()]
+        if node == "":
+            node = None
+        if node and not any(n["label"] == node for n in node_options):
+            raise HTTPException(404, "节点不存在")
+        data = runs_by_node(conn, limit=RUNS_PAGE_SIZE, offset=offset, node_label=node)
     total = data["total"]
     pages = max(1, (total + RUNS_PAGE_SIZE - 1) // RUNS_PAGE_SIZE)
     shown = sum(len(n["runs"]) for n in data["nodes"])
     return templates.TemplateResponse(request, "runs.html", {
         "nodes": data["nodes"], "total": total, "page": page, "pages": pages,
         "page_size": RUNS_PAGE_SIZE, "start": offset + 1 if shown else 0,
-        "end": offset + shown,
+        "end": offset + shown, "node_options": node_options, "selected_node": node,
     })
 
 

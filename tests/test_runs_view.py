@@ -30,6 +30,34 @@ def test_runs_page_groups_all_runs_by_node(client):
     assert "对比所选" in html
 
 
+def test_runs_page_filters_by_node_then_paginates(client, monkeypatch):
+    import app.web as web
+    with get_db() as conn:
+        model, suite, cases = make_catalog(conn, case_keys=("c1",))
+        make_scenario(conn, model, suite)
+        b_ids = [
+            make_run(conn, model, suite, [cases[0]], f"cfg-b{i}", {"v": i},
+                     "node-B", [{"ttft_mean_s": 10.0 + i}])[0]
+            for i in range(3)
+        ]
+        a_id, _ = make_run(conn, model, suite, [cases[0]], "cfg-a", {"v": 9},
+                           "node-A", [{"ttft_mean_s": 99.0}])
+    monkeypatch.setattr(web, "RUNS_PAGE_SIZE", 2)
+    first = client.get("/runs?node=node-B").text
+    assert '节点 <span class="mono">node-B</span>' in first
+    assert "共 3 条运行记录" in first
+    assert "第 1/2 页" in first
+    assert "node=node-B" in first
+    assert f'value="{a_id}"' not in first
+    assert f'value="{b_ids[2]}"' in first
+    assert f'value="{b_ids[0]}"' not in first
+    second = client.get(f"/runs?node=node-B&page=2").text
+    assert "第 2/2 页" in second
+    assert f'value="{b_ids[0]}"' in second
+    assert f'value="{a_id}"' not in second
+    assert client.get("/runs?node=nope").status_code == 404
+
+
 def test_run_compare_marks_better_metric(client):
     with get_db() as conn:
         r1, r2, _ = _seed(conn)
@@ -163,6 +191,24 @@ def test_node_configs_lists_covered_configs(client):
     html_b = client.get("/runs/configs?node=node-B").text
     assert f'data-config-pick value="{cfg_a}"' in html_b
     assert f'data-config-pick value="{cfg_b}"' not in html_b
+
+
+def test_node_configs_sorted_by_latest_run(client):
+    with get_db() as conn:
+        model, suite, cases = make_catalog(conn, case_keys=("c1",))
+        s1 = make_scenario(conn, model, suite)
+        c1 = cases[0]
+        make_run(conn, model, suite, [c1], "cfg-old", {"v": 1}, "node-A",
+                 [{"ttft_mean_s": 10.0}], started_at="2026-01-01T00:00:00Z",
+                 scenario_id=s1)
+        make_run(conn, model, suite, [c1], "cfg-new", {"v": 2}, "node-A",
+                 [{"ttft_mean_s": 20.0}], started_at="2026-03-01T00:00:00Z",
+                 scenario_id=s1)
+        make_run(conn, model, suite, [c1], "cfg-mid", {"v": 3}, "node-A",
+                 [{"ttft_mean_s": 30.0}], started_at="2026-02-01T00:00:00Z",
+                 scenario_id=s1)
+    html = client.get("/runs/configs?node=node-A").text
+    assert html.index("cfg-new") < html.index("cfg-mid") < html.index("cfg-old")
 
 
 def test_node_config_compare_renders_config_winners(client):

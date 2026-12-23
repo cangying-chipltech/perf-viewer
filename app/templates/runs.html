@@ -4,11 +4,26 @@
 <p class="crumb"><a href="/">模型</a> / 运行结果</p>
 <h1>运行结果（按节点）</h1>
 <p class="drill-nav"><a class="link-btn" href="/runs/configs">按节点选择配置对比 →</a></p>
-<p class="muted">共 {{ total }} 条运行记录{% if total %} · 第 {{ start }}–{{ end }} 条{% endif %} · 第 {{ page }}/{{ pages }} 页 · 本页 {{ nodes | length }} 个节点。勾选两条记录后点击「对比所选」。</p>
+<form method="get" action="/runs" class="inline-form node-select-form">
+  <label>节点
+    <select name="node">
+      <option value="">全部节点</option>
+      {% for n in node_options %}
+      <option value="{{ n.label }}" {% if n.label == selected_node %}selected{% endif %}>
+        {{ n.label }}{% if n.description %} · {{ n.description }}{% endif %}
+      </option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">筛选</button>
+  {% if selected_node %}<a class="link-btn" href="/runs">查看全部节点</a>{% endif %}
+</form>
+{% set node_q = ('&node=' ~ (selected_node | urlencode)) if selected_node else '' %}
+<p class="muted">{% if selected_node %}节点 <span class="mono">{{ selected_node }}</span> · {% endif %}共 {{ total }} 条运行记录{% if total %} · 第 {{ start }}–{{ end }} 条{% endif %} · 第 {{ page }}/{{ pages }} 页 · 本页 {{ nodes | length }} 个节点。勾选两条记录后点击「对比所选」。</p>
 {% if pages > 1 %}
 <p class="page-nav">
-  {% if page > 1 %}<a class="link-btn" href="/runs?page={{ page - 1 }}">← 上一页</a>{% endif %}
-  {% if page < pages %}<a class="link-btn" href="/runs?page={{ page + 1 }}">下一页 →</a>{% endif %}
+  {% if page > 1 %}<a class="link-btn" href="/runs?page={{ page - 1 }}{{ node_q }}">← 上一页</a>{% endif %}
+  {% if page < pages %}<a class="link-btn" href="/runs?page={{ page + 1 }}{{ node_q }}">下一页 →</a>{% endif %}
 </p>
 {% endif %}
 
