@@ -4,7 +4,7 @@ from pathlib import Path
 
 from . import config
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 MIGRATIONS: dict[int, list[str]] = {
     2: [
@@ -43,6 +43,13 @@ MIGRATIONS: dict[int, list[str]] = {
     14: [
         "UPDATE run SET execution_name = (SELECT name FROM config_set WHERE config_set.id = run.config_id)"
         " WHERE execution_name IS NULL OR trim(execution_name) = ''",
+    ],
+    15: [
+        "ALTER TABLE metric_def RENAME TO metric_def_old",
+        "CREATE TABLE metric_def (key TEXT PRIMARY KEY, display_name TEXT NOT NULL, unit TEXT,"
+        " direction TEXT NOT NULL CHECK(direction IN ('lower','higher','stat')))",
+        "INSERT INTO metric_def SELECT * FROM metric_def_old ORDER BY rowid",
+        "DROP TABLE metric_def_old",
     ],
 }
 

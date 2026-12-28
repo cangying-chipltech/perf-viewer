@@ -60,8 +60,9 @@ def extract_zip(zip_path: Path, dest: Path) -> None:
                 shutil.copyfileobj(src, out)
 
 
-def _case_payload(case_key: str, metrics: dict, n, err, in_tok, out_tok) -> dict:
+def _case_payload(case_key: str, metrics: dict, n, err, in_tok, out_tok, spec=None) -> dict:
     return {
+        **({"spec_decode": spec} if spec else {}),
         "case_key": case_key,
         "metrics": {k: v for k, v in sorted(metrics.items())},
         "n": n,
@@ -92,7 +93,8 @@ def run_signature(run: NormalizedRun, fingerprint: str, model_name: str) -> str:
     使用解析后的规范模型名（而非 manifest 别名），与 refresh_run_signatures 一致；
     不含 manifest 注入的时间戳（CSV 等产物本身无时间），保证同一产物重复导入幂等。
     """
-    cases = [_case_payload(c.case_key, c.metrics, c.n_measured, c.err_count, c.in_tok, c.out_tok)
+    cases = [_case_payload(c.case_key, c.metrics, c.n_measured, c.err_count, c.in_tok, c.out_tok,
+                           redact(c.meta.get('spec_decode')))
              for c in run.cases]
     return _signature_payload(model_name, fingerprint, run.node_label,
                               run.suite_key, run.backend, cases)
@@ -104,7 +106,7 @@ def refresh_run_signatures(conn) -> int:
     两次批量查询 + 仅更新变化行；单行 JSON 损坏跳过而非中断启动。
     """
     runs = conn.execute(
-        "SELECT r.id, r.backend, r.signature, m.name AS model_name, c.fingerprint AS fp,"
+        "SELECT r.id, r.backend, r.signature, r.manifest, m.name AS model_name, c.fingerprint AS fp,"
         " n.label AS node_label, s.key AS suite_key"
         " FROM run r JOIN model m ON m.id = r.model_id"
         " JOIN config_set c ON c.id = r.config_id"
@@ -120,9 +122,11 @@ def refresh_run_signatures(conn) -> int:
     updated = 0
     for r in runs:
         try:
+            meta = json.loads(r['manifest'] or '{}').get('case_meta') or {}
             cases = [
                 _case_payload(cr["case_key"], json.loads(cr["metrics"]), cr["n_measured"],
-                              cr["err_count"], cr["in_tok"], cr["out_tok"])
+                              cr["err_count"], cr["in_tok"], cr["out_tok"],
+                              meta.get(cr['case_key'], {}).get('spec_decode'))
                 for cr in by_run.get(r["id"], [])
             ]
             sig = _signature_payload(r["model_name"], r["fp"], r["node_label"],
@@ -334,6 +338,7 @@ def import_runs(root: Path, manifest: dict, source: str = "", dry_run: bool = Fa
         "entities": {"model": None, "configs": [], "nodes": [], "suite": None, "cases_created": []},
         "artifacts": [],
         "errors": [],
+        "warnings": [warning for run in runs for warning in run.warnings],
     }
 
     db_ctx = get_db_dryrun() if dry_run else get_db()

@@ -26,7 +26,7 @@
             {% else %}{{ node.valid_count }} / {{ node.records | length }}{% endif %}
           </td>
           {% for key in metric_keys %}
-          <td>{{ node.means.get(key) | fmt }}</td>
+          <td>{{ node.means.get(key) | metric_value(key) }}</td>
           {% endfor %}
           <td>
             {% if node.records | length > 1 %}
@@ -49,7 +49,7 @@
                     </td>
                     <td class="small">
                       {% for key in metric_keys %}
-                      <span class="mono">{{ metric_defs[key].display_name }}={{ r.metrics.get(key) | fmt }}</span>{% if not loop.last %} · {% endif %}
+                      <span class="mono">{{ metric_defs[key].display_name }}={{ r.metrics.get(key) | metric_value(key) }}</span>{% if not loop.last %} · {% endif %}
                       {% endfor %}
                     </td>
                     <td>{{ r.n_measured if r.n_measured is not none else '—' }}</td>

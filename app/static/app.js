@@ -496,6 +496,8 @@
       const entry = data[caseSel.value];
       if (!entry) return;
       const series = entry.metrics[metricSel.value] || [];
+      const isRate = metricSel.value === 'spec_decode_acceptance_rate';
+      const formatRate = value => value == null ? '-' : (value * 100).toFixed(2) + '%';
       const names = series.map(function (s) { return s.name; });
       const values = series.map(function (s) {
         if (mode === "best") return s.best;
@@ -510,17 +512,18 @@
           text: caseSel.value + " · " + metricSel.value + modeLabel,
           left: "center", textStyle: { fontSize: 13 },
         },
-        tooltip: { trigger: "axis" },
+        tooltip: { trigger: "axis", valueFormatter: isRate ? formatRate : undefined },
         grid: { left: 60, right: 30, bottom: 80, top: 50 },
         xAxis: {
           type: "category", data: names,
           axisLabel: { rotate: 20, fontSize: 11, width: 160, overflow: "truncate" },
         },
-        yAxis: { type: "value", scale: true },
+        yAxis: { type: "value", scale: true, axisLabel: isRate ? {formatter: formatRate} : {} },
         series: [{
           type: "bar", data: values, barMaxWidth: 60,
           itemStyle: { color: "#1a6fb0" },
-          label: { show: true, position: "top", fontSize: 11 },
+          label: { show: true, position: "top", fontSize: 11,
+                   formatter: isRate ? p => formatRate(p.value) : undefined },
         }],
       }, true);
     }

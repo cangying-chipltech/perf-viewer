@@ -14,6 +14,7 @@ from . import config
 from .ansi import render_ansi
 from .audit import deploy_audit
 from .db import get_db
+from .normalize import COUNTS, LENGTH, RATE, TOTAL, rate_mean
 from .entities import (DOCKER_KEY_ORDER, docker_args, normalize_params,
                        parse_serve_flags)
 from .groups import group_configs
@@ -66,6 +67,26 @@ def _pct(value):
     return f"{value * 100:+.1f}%"
 
 
+def _metric(value, key):
+    if value is not None and key in COUNTS:
+        return f"{value:,}"
+    if value is not None and key == RATE:
+        return f"{value:.2%}"
+    if value is not None and key == TOTAL:
+        return f"{value:,.2f}".rstrip("0").rstrip(".")
+    return _fmt(value)
+
+
+def _change(b, a, key):
+    if a is None or b is None:
+        return "—"
+    if key == RATE:
+        return f"{(b - a) * 100:+.2f} pp"
+    return f"{(b - a) / abs(a):+.2%}" if a else "—"
+
+
+templates.env.filters["metric_value"] = _metric
+templates.env.filters["change"] = _change
 templates.env.filters["fmt"] = _fmt
 templates.env.filters["short"] = _short
 templates.env.filters["signed"] = _signed
@@ -185,7 +206,7 @@ def build_table(comp: dict, suite_out: dict, mode: str) -> list[dict]:
                         adjusted_value = value
                 else:
                     node_reps = list(cell["same"].values())
-                    value = sum(r["value"] for r in node_reps) / len(node_reps)
+                    value = cell.get('rate_mean', sum(r["value"] for r in node_reps) / len(node_reps))
                     n_label = f"{len(node_reps)} 节点"
                     rng = (min(r["value"] for r in node_reps),
                            max(r["value"] for r in node_reps))
@@ -566,7 +587,7 @@ def chart_payload(comp: dict, suite_out: dict) -> dict:
                     "name": configs[cid]["name"],
                     "best": (record_value if record_value is not None
                              else cell["best"]["value"]),
-                    "node_mean": sum(r["value"] for r in node_reps) / len(node_reps),
+                    "node_mean": cell.get('rate_mean', sum(r["value"] for r in node_reps) / len(node_reps)),
                     "adjusted_mean": (sum(adjusted) / len(adjusted)) if adjusted else None,
                 })
             metrics[metric] = series
@@ -1237,7 +1258,7 @@ def partial_pk_case(request: Request, scenario_id: int, case: int = Query(...),
                 if not cell:
                     return None, None, None
                 means = [r["value"] for r in cell["same"].values()]
-                mean = sum(means) / len(means) if means else None
+                mean = cell.get('rate_mean', sum(means) / len(means) if means else None)
                 record = records.get(cid)
                 value = (record or {}).get("metrics", {}).get(key)
                 if value is None:
@@ -1455,7 +1476,8 @@ def partial_case_runs(request: Request, scenario_id: int, case: int = Query(...)
             for key in metric_keys:
                 values = [r["metrics"].get(key) for r in valid_records
                           if r["metrics"].get(key) is not None]
-                means[key] = (sum(values) / len(values)) if values else None
+                means[key] = (rate_mean(r['metrics'] for r in valid_records) if key == RATE
+                              else (sum(values) / len(values)) if values else None)
             nodes.append({
                 "label": label, "records": records,
                 "valid_count": len(valid_records), "means": means,
@@ -1743,6 +1765,10 @@ def page_run(request: Request, run_id: int):
             raise HTTPException(404, "run 不存在")
         metric_defs = {r["key"]: dict(r) for r in
                        conn.execute("SELECT * FROM metric_def").fetchall()}
+        primary = ('ttft_mean_s', 'tpot_mean_ms', 'out_tps', TOTAL, RATE)
+        metric_defs = {k: metric_defs[k] for k in dict.fromkeys((*primary, *metric_defs))
+                       if k in metric_defs and (k not in (*COUNTS, LENGTH) or any(
+                           cr['metrics'].get(k) is not None for cr in run['case_results']))}
         logs_by_case = _run_case_logs(
             conn, run_id, [cr["case_key"] for cr in run["case_results"]])
         for cr in run["case_results"]:

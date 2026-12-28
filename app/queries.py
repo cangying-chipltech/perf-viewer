@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 
 from .config import DEFAULT_SCORING
+from .normalize import COUNTS, RATE, rate_mean
 from .groups import group_configs
 from .scope import effective_scenario_ids, parse_config_ids, parse_source_scenario_ids
 from .scoring import cached_comparison
@@ -218,6 +219,9 @@ def run_detail(conn, run_id: int) -> dict | None:
             " WHERE cr.run_id = ? ORDER BY tc.sort_order, tc.id", (run_id,)).fetchall():
         item = dict(cr)
         item["metrics"] = json.loads(item["metrics"])
+        meta = (run['manifest'].get('case_meta') or {}).get(item['case_key'], {})
+        if meta.get('spec_decode'):
+            item['spec_decode'] = meta['spec_decode']
         item["case_params"] = json.loads(item["case_params"])
         results.append(item)
     run["case_results"] = results
@@ -519,9 +523,9 @@ def run_comparison(conn, a_id: int, b_id: int) -> dict | None:
             metric_def = defs.get(mk) or {
                 "key": mk, "display_name": mk, "unit": "", "direction": "lower"}
             diff = rel = better = None
-            if va is not None and vb is not None and params_match:
+            if va is not None and vb is not None and params_match and mk not in COUNTS:
                 diff = vb - va
-                rel = diff / abs(va) if va else None
+                rel = diff / abs(va) if va and mk != RATE else None
                 denom = max(abs(va), abs(vb))
                 compared += 1
                 if denom == 0 or abs(va - vb) / denom <= epsilon:
@@ -789,8 +793,10 @@ def _metric_comparison(conn, configs, base_id, epsilon, keyed_rows):
         except (TypeError, json.JSONDecodeError):
             metrics = {}
         for mk, value in metrics.items():
-            if value is None:
+            if value is None or mk in COUNTS:
                 continue
+            if mk == RATE:
+                case.setdefault('rates', {}).setdefault(cid, []).append(metrics)
             case["metrics"].setdefault(mk, {}).setdefault(cid, []).append(float(value))
 
     config_labels = {cfg["config_id"]: cfg["label"] for cfg in configs}
@@ -816,14 +822,16 @@ def _metric_comparison(conn, configs, base_id, epsilon, keyed_rows):
             stats = {}
             for cid, raw in case["metrics"][mk].items():
                 stats[cid] = {
-                    "mean": sum(raw) / len(raw), "n": len(raw),
+                    "mean": rate_mean(case['rates'][cid]) if mk == RATE else sum(raw) / len(raw),
+                    "n": len(raw),
                     "min": min(raw), "max": max(raw),
                 }
             base_cid = (base_id if base_id in stats
                         else next((cid for cid in ids if cid in stats), None))
             base_mean = stats[base_cid]["mean"] if base_cid is not None else None
             for stat in stats.values():
-                if base_mean is None or abs(base_mean) < 1e-12:
+                stat['base_mean'] = base_mean
+                if mk == RATE or base_mean is None or abs(base_mean) < 1e-12:
                     stat["rel"] = None
                 else:
                     stat["rel"] = (stat["mean"] - base_mean) / abs(base_mean)

@@ -10,10 +10,10 @@
         {% for node, rep in cell.same.items() %}
           <tr>
             <td class="mono">{{ node }}</td>
-            <td>{{ rep.value | fmt }}</td>
-            <td>{% if rep.adjusted is not none %}{{ rep.adjusted | fmt }}{% else %}—{% endif %}</td>
+            <td>{{ rep.value | metric_value(metric) }}</td>
+            <td>{{ rep.adjusted | metric_value(metric) }}</td>
             <td>{{ rep.n_runs }}</td>
-            <td>[{{ rep.min | fmt }}, {{ rep.max | fmt }}]</td>
+            <td>[{{ rep.min | metric_value(metric) }}, {{ rep.max | metric_value(metric) }}]</td>
             <td>{% for rid in rep.run_ids %}<a href="/runs/{{ rid }}">#{{ rid }}</a> {% endfor %}</td>
           </tr>
         {% endfor %}
@@ -26,9 +26,9 @@
         {% for node, rep in cell.same.items() %}
           <tr>
             <td class="mono">{{ node }}</td>
-            <td>{{ rep.value | fmt }}</td>
-            <td>{% if rep.adjusted is not none %}{{ rep.adjusted | fmt }}{% else %}—{% endif %}</td>
-            <td>{% if rep.adjusted is not none %}[{{ rep.min_adjusted | fmt }}, {{ rep.max_adjusted | fmt }}]{% else %}—{% endif %}</td>
+            <td>{{ rep.value | metric_value(metric) }}</td>
+            <td>{{ rep.adjusted | metric_value(metric) }}</td>
+            <td>{% if rep.adjusted is not none %}[{{ rep.min_adjusted | metric_value(metric) }}, {{ rep.max_adjusted | metric_value(metric) }}]{% else %}—{% endif %}</td>
             <td>{{ rep.n_runs }}</td>
           </tr>
         {% endfor %}
@@ -36,8 +36,8 @@
       </table>
       <p class="muted small">校正值 = 原始值 × exp(-节点 log 倍率)，折算到该连通分量的参考节点；无跨节点证据的节点不参与校正。</p>
     {% else %}
-      <p>历史最好值：<strong>{{ cell.best.value | fmt }}</strong>
-        （{{ cell.best.n_runs }} runs，范围 [{{ cell.best.min | fmt }}, {{ cell.best.max | fmt }}]）</p>
+      <p>历史最好值：<strong>{{ cell.best.value | metric_value(metric) }}</strong>
+        （{{ cell.best.n_runs }} runs，范围 [{{ cell.best.min | metric_value(metric) }}, {{ cell.best.max | metric_value(metric) }}]）</p>
     {% endif %}
   {% endif %}
   <h5>该配置 × case 的全部运行</h5>
@@ -48,7 +48,7 @@
       <tr class="{{ 'row-invalid' if not r.valid or r.excluded else '' }}">
         <td><a href="/runs/{{ r.id }}">#{{ r.id }}</a></td>
         <td class="mono">{{ r.node }}</td>
-        <td>{{ r.value | fmt }}</td>
+        <td>{{ r.value | metric_value(metric) }}</td>
         <td>{{ r.n_measured if r.n_measured is not none else '—' }}</td>
         <td>
           {% if not r.valid %}<span class="badge invalid">无效</span>{% endif %}

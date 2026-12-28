@@ -8,9 +8,11 @@ valid, started_at, ended_at, worker_label。
 """
 
 import json
+import sys
 from pathlib import Path
 
-from ..normalize import NormalizedCase, NormalizedRun
+from ..normalize import (ACCEPTED, COUNTS, DRAFT, LENGTH, RATE, TOTAL,
+                         NormalizedCase, NormalizedRun)
 from .base import AdapterError
 
 
@@ -21,17 +23,110 @@ def _is_normalized(data) -> bool:
         return False
     has_model = "model_name" in data or isinstance(data.get("model"), dict)
     has_config = "config_name" in data or isinstance(data.get("config"), dict)
-    return has_model and has_config and isinstance(data.get("cases"), list)
+    return isinstance(data.get("cases"), list) and (
+        (has_model and has_config) or data.get("backend") == "generic-json")
+
+
+def _count(value):
+    return type(value) is int and value >= 0
+
+
+def _spec_decode(spec, metrics):
+    if not isinstance(spec, dict) or spec.get('status') not in (
+            'complete', 'incomplete', 'no_targets', 'no_drafts'):
+        raise AdapterError('spec_decode.status 无效')
+    source = spec.get('source', '')
+    if not isinstance(source, str) or 'evalscope' in source.lower() or 'estimat' in source.lower():
+        raise AdapterError('spec_decode 仅接受实测数据，不能使用 EvalScope 估算值')
+    nodes = spec.get('nodes', [])
+    if not isinstance(nodes, list):
+        raise AdapterError('spec_decode.nodes 必须是数组')
+    seen = set()
+    accepted = drafts = collected = 0
+    for row in nodes:
+        name = row.get('node') if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name.strip() or name in seen:
+            raise AdapterError('spec_decode 节点名称为空或重复')
+        seen.add(name)
+        a, d = row.get('accepted_tokens'), row.get('draft_tokens')
+        rate = row.get('acceptance_rate')
+        if rate is not None and (type(rate) not in (float, int) or not 0 <= rate <= 1):
+            raise AdapterError('节点 acceptance_rate 必须在 0 到 1 之间')
+        if (row.get('status', 'complete') not in ('complete', 'ok', 'no_drafts')
+                or not _count(a) or not _count(d) or a > d):
+            if not _count(a):
+                row['accepted_tokens'] = None
+            if not _count(d):
+                row['draft_tokens'] = None
+            row.update(status='incomplete', acceptance_rate=None)
+            continue
+        row.update(status='complete' if d else 'no_drafts', acceptance_rate=a / d if d else None)
+        accepted += a
+        drafts += d
+        collected += 1
+    expected = spec.setdefault('expected_nodes', len(nodes))
+    reported = spec.setdefault('collected_nodes', collected)
+    if not _count(expected) or not _count(reported):
+        raise AdapterError('节点数必须是非负整数')
+    if spec['status'] == 'complete':
+        if (reported != expected or (nodes and (collected != expected or collected != len(nodes)))
+                or (not nodes and 'nodes' in spec and expected)):
+            spec['status'] = 'incomplete'
+        elif nodes:
+            if any(metrics.get(k) not in (None, v) for k, v in zip(COUNTS, (accepted, drafts))):
+                raise AdapterError('spec_decode 节点计数与汇总不一致')
+            metrics.update({ACCEPTED: accepted, DRAFT: drafts})
+        if nodes:
+            spec['collected_nodes'] = collected
+    if spec['status'] != 'complete':
+        for key in (RATE, LENGTH, *COUNTS):
+            metrics.pop(key, None)
 
 
 def _from_dict(data: dict, manifest: dict) -> NormalizedRun:
-    model = data.get("model") or {}
-    config = data.get("config") or {}
+    model = data.get("model") or manifest.get("model") or {}
+    if isinstance(model, str):
+        model = {"name": model}
+    config = data.get("config") or manifest.get("config") or {}
     cases = []
     for item in data["cases"]:
+        if not isinstance(item, dict) or not isinstance(item.get('case_key'), str):
+            raise AdapterError('generic-json 缺少 case_key')
+        metrics = item.get("metrics", {})
+        if not isinstance(metrics, dict):
+            raise AdapterError("metrics 必须是数值对象")
+        metrics = metrics.copy()
+        for key, value in metrics.items():
+            if value is None:
+                continue
+            if key in COUNTS and not _count(value):
+                raise AdapterError(f"{key} 必须是非负整数")
+            if type(value) not in (int, float) or not abs(value) <= sys.float_info.max:
+                raise AdapterError(f"{key} 必须是有限数值")
+            if key == RATE and not 0 <= value <= 1:
+                raise AdapterError(f"{key} 必须在 0 到 1 之间")
+            if key in (TOTAL, LENGTH) and value < 0:
+                raise AdapterError(f"{key} 不能为负数")
+        if not isinstance(item.get('meta') or {}, dict):
+            raise AdapterError('case.meta 必须是对象')
+        meta = dict(item.get('meta') or {})
+        spec = item.get('spec_decode', meta.get('spec_decode'))
+        if spec is not None:
+            _spec_decode(spec, metrics)
+            meta['spec_decode'] = spec
+        a, d = metrics.get(ACCEPTED), metrics.get(DRAFT)
+        if a is not None and d is not None:
+            if a > d:
+                raise AdapterError('accepted_tokens 不能超过 draft_tokens')
+            if d:
+                metrics[RATE] = a / d
+        if d == 0:
+            metrics.pop(RATE, None)
+            metrics.pop(LENGTH, None)
+            meta.setdefault('spec_decode', {})['status'] = 'no_drafts'
         cases.append(NormalizedCase(
             case_key=item["case_key"],
-            metrics=item.get("metrics") or {},
+            metrics=metrics,
             n_measured=item.get("n_measured"),
             err_count=item.get("err_count"),
             in_tok=item.get("in_tok"),
@@ -42,10 +137,10 @@ def _from_dict(data: dict, manifest: dict) -> NormalizedRun:
             console_log=item.get("console_log"),
             stdout_log=item.get("stdout_log"),
             stderr_log=item.get("stderr_log"),
-            meta=item.get("meta") or {},
+            meta=meta,
         ))
     run = NormalizedRun(
-        model_name=data.get("model_name") or model.get("name") or manifest.get("model", ""),
+        model_name=data.get("model_name") or model.get("name") or "",
         model_aliases=data.get("model_aliases") or model.get("aliases") or [],
         config_name=data.get("config_name") or config.get("name") or "",
         config_params=data.get("config_params") if data.get("config_params") is not None

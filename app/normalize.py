@@ -3,6 +3,13 @@
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+RATE = "spec_decode_acceptance_rate"
+TOTAL = "total_tokens_per_second"
+ACCEPTED = "spec_decode_accepted_tokens"
+DRAFT = "spec_decode_draft_tokens"
+LENGTH = "spec_decode_acceptance_length"
+COUNTS = (ACCEPTED, DRAFT)
+
 METRIC_SEED = [
     ("e2e_mean_s", "E2E 均值", "s", "lower"),
     ("e2e_p99_s", "E2E P99", "s", "lower"),
@@ -13,6 +20,11 @@ METRIC_SEED = [
     ("itl_mean_ms", "ITL 均值", "ms", "lower"),
     ("itl_p99_ms", "ITL P99", "ms", "lower"),
     ("out_tps", "输出吞吐", "tok/s", "higher"),
+    (TOTAL, "总吞吐", "tok/s", "higher"),
+    (RATE, "投机解码接受率", "%", "higher"),
+    (LENGTH, "平均接受长度", "tokens", "higher"),
+    (ACCEPTED, "接受 Token 数", "tokens", "stat"),
+    (DRAFT, "草稿 Token 数", "tokens", "stat"),
     ("cache_hit_rate", "前缀缓存命中率", "ratio", "higher"),
 ]
 
@@ -68,15 +80,28 @@ class NormalizedRun:
     worker_label: Optional[str] = None
     repro_cmd: Optional[str] = None
     artifacts: list[NormalizedArtifact] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
 
     def clean_metrics(self) -> None:
         for case in self.cases:
+            unknown = sorted(case.metrics.keys() - set(METRIC_KEYS))
+            if unknown:
+                self.warnings.append(f"{case.case_key}: 忽略未注册指标 {', '.join(unknown)}")
             case.metrics = {
-                k: (float(v) if v is not None else None)
+                k: (v if v is None or k in COUNTS else float(v))
                 for k, v in case.metrics.items()
                 if k in METRIC_KEYS
             }
+
+
+def rate_mean(rows):
+    measured = [r for r in rows if r.get(RATE) is not None]
+    if not measured:
+        return None
+    if all(r.get(DRAFT) and r.get(ACCEPTED) is not None for r in measured):
+        return sum(r[ACCEPTED] for r in measured) / sum(r[DRAFT] for r in measured)
+    return sum(r[RATE] for r in measured) / len(measured)
 
 
 def empty_metrics() -> dict[str, Optional[float]]:

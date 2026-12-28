@@ -68,12 +68,12 @@
           <td>{% if m.node_mode == 'same' %}{{ m.win_rate_same | fmt }}<span class="muted small">（{{ m.nodes | length }} 共同节点）</span>
               {% elif m.node_mode == 'adjusted' %}{{ m.win_rate_adj | fmt }}<span class="muted small">（跨节点校正，置信度 {{ m.node_confidence | fmt }}）</span>
               {% else %}<span class="muted">—（无共同节点/无校正证据）</span>{% endif %}</td>
-          <td>{% if m.node_mode == 'same' %}{% for n in m.nodes %}<span class="node-cmp {{ n.mark }}">{{ n.node }}：{{ n.focus | fmt }} vs {{ n.other | fmt }}
+          <td>{% if m.node_mode == 'same' %}{% for n in m.nodes %}<span class="node-cmp {{ n.mark }}">{{ n.node }}：{{ n.focus | metric_value(m.key) }} vs {{ n.other | metric_value(m.key) }}
                 {{ '✓' if n.mark == 'win' else ('✗' if n.mark == 'loss' else '=') }}</span>{% endfor %}
               {% else %}<span class="muted small">节点倍率来自同配置跨节点用例；校正后对比：</span>
-              {% for n in m.adj_nodes %}<span class="node-cmp {{ n.mark }}">{{ n.node_a }} ↔ {{ n.node_b }}：{{ n.focus | fmt }} vs {{ n.other | fmt }}（校正后，置信度 {{ n.confidence | fmt }}）{{ '✓' if n.mark == 'win' else ('✗' if n.mark == 'loss' else '=') }}</span>
+              {% for n in m.adj_nodes %}<span class="node-cmp {{ n.mark }}">{{ n.node_a }} ↔ {{ n.node_b }}：{{ n.focus | metric_value(m.key) }} vs {{ n.other | metric_value(m.key) }}（校正后，置信度 {{ n.confidence | fmt }}）{{ '✓' if n.mark == 'win' else ('✗' if n.mark == 'loss' else '=') }}</span>
               {% else %}<span class="muted">—</span>{% endfor %}{% endif %}</td>
-          <td><span class="node-cmp {{ m.best_mark }}">{{ m.focus_best.value | fmt }} vs {{ m.other_best.value | fmt }}
+          <td><span class="node-cmp {{ m.best_mark }}">{{ m.focus_best.value | metric_value(m.key) }} vs {{ m.other_best.value | metric_value(m.key) }}
                 {{ '✓' if m.best_mark == 'win' else ('✗' if m.best_mark == 'loss' else '=') }}</span>
             <span class="muted small">本配置来源
               {% for rid in m.focus_best.run_ids %}<a href="/runs/{{ rid }}">#{{ rid }}</a> {% endfor %}

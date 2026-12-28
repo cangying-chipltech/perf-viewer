@@ -30,6 +30,7 @@ from itertools import combinations
 
 from . import cache
 from .config import DEFAULT_SCORING
+from .normalize import COUNTS, RATE, rate_mean
 from .repro import resolve_repro
 from .scope import effective_scenario_ids, parse_config_ids
 
@@ -403,6 +404,7 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
     results = conn.execute(res_sql, res_params).fetchall()
 
     # data[config_id][case_id][metric] = list of (node_label, value, run_id)
+    rates = {}
     data: dict = {}
     case_rows = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM test_case").fetchall()}
     for res in results:
@@ -417,8 +419,10 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
         if node_filter and node_label not in node_filter:
             continue
         bucket = data.setdefault(run["config_id"], {}).setdefault(case["id"], {})
+        if metrics.get(RATE) is not None:
+            rates[case['id'], run['id']] = metrics
         for key, value in metrics.items():
-            if value is None:
+            if value is None or key in COUNTS:
                 continue
             bucket.setdefault(key, []).append((node_label, float(value), run["id"]))
 
@@ -444,7 +448,7 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
 
     # 节点倍率按 suite 独立估计：只用本 suite 的 case 数据，避免跨测试集合借用校正因子。
 
-    def reps(entries, metric, effects):
+    def reps(entries, metric, effects, case_id):
         direction = metric_defs[metric]["direction"]
         effect = effects.get(metric, {})
         by_node: dict = {}
@@ -459,7 +463,8 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
             if adjusted:
                 adjusted_best = min(adjusted) if direction == "lower" else max(adjusted)
             same[node_label] = {
-                "value": _mean(values),
+                "value": (rate_mean(rates[case_id, rid] for _, rid in pairs)
+                          if metric == RATE else _mean(values)),
                 "n_runs": len(pairs),
                 "min": min(values),
                 "max": max(values),
@@ -516,8 +521,11 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
                         continue
                     if metric not in metric_keys:
                         metric_keys.append(metric)
-                    same, best = reps(entries, metric, suite_effects)
+                    same, best = reps(entries, metric, suite_effects, case['id'])
                     cells[cid][metric] = {"same": same, "best": best}
+                    if metric == RATE:
+                        cells[cid][metric]['rate_mean'] = rate_mean(
+                            rates[case['id'], rid] for _, _, rid in entries)
             metric_keys = [k for k in metric_defs if k in metric_keys]
 
             # 每个配置在该 case 的「综合最优完整记录」：用于最优值比较与最佳数据展示，

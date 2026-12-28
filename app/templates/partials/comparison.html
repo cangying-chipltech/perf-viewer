@@ -137,11 +137,12 @@
                 <td class="cell {{ cell.mark }}"
                     hx-get="/partials/scenarios/{{ scenario_id }}/drilldown?case={{ row.case.id }}&metric={{ row.metric }}&config={{ cell.config_id }}&mode={{ mode }}"
                     hx-target="#drilldown" hx-swap="innerHTML">
-                  <span class="value">{{ cell.value | fmt }}</span>
+                  <span class="value">{{ cell.value | metric_value(row.metric) }}</span>
+                  {% if not loop.first and row.cells[0].value is not none %}<span class="sub" title="相对首列配置">{{ cell.value | change(row.cells[0].value, row.metric) }}</span>{% endif %}
                   {% if cell.mark == 'win' %}<span class="mark">✓</span>
                   {% elif cell.mark == 'loss' %}<span class="mark">✗</span>
                   {% elif cell.mark == 'tie' %}<span class="mark">=</span>{% endif %}
-                  <span class="sub">{{ cell.n_label }} · [{{ cell.min | fmt }}, {{ cell.max | fmt }}]{% if cell.node_mode == 'adjusted' and mode == 'same-node' %} · 判定用跨节点校正{% if cell.adjusted_value is not none %}，校正后≈{{ cell.adjusted_value | fmt }}{% endif %}{% endif %}</span>
+                  <span class="sub">{{ cell.n_label }} · [{{ cell.min | metric_value(row.metric) }}, {{ cell.max | metric_value(row.metric) }}]{% if cell.node_mode == 'adjusted' and mode == 'same-node' %} · 判定用跨节点校正{% if cell.adjusted_value is not none %}，校正后≈{{ cell.adjusted_value | metric_value(row.metric) }}{% endif %}{% endif %}</span>
                 </td>
               {% endif %}
             {% endfor %}
@@ -201,8 +202,8 @@
                 {% set cell = m.cells.get(c.id) %}
                 <td>
                   {% if cell %}
-                  <span class="node-cmp {{ cell.mark }}">{{ cell.value | fmt }}{% if cell.mark == 'win' %} ✓{% elif cell.mark == 'loss' %} ✗{% elif cell.mark == 'tie' %} ={% endif %}</span>
-                  <span class="muted small">校正后 {% if cell.adjusted is not none %}{{ cell.adjusted | fmt }}{% else %}—{% endif %}</span>
+                  <span class="node-cmp {{ cell.mark }}">{{ cell.value | metric_value(m.metric) }}{% if cell.mark == 'win' %} ✓{% elif cell.mark == 'loss' %} ✗{% elif cell.mark == 'tie' %} ={% endif %}</span>
+                  <span class="muted small">校正后 {{ cell.adjusted | metric_value(m.metric) }}</span>
                   <span class="muted small">{{ cell.n_runs }} runs</span>
                   {% else %}<span class="muted">—</span>{% endif %}
                 </td>

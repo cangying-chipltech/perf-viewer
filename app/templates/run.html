@@ -46,7 +46,7 @@
 <table>
   <thead>
     <tr>
-      <th>case</th><th>n</th><th>err</th><th>in_tok</th><th>out_tok</th>
+      <th>case</th><th>并发</th><th>n</th><th>err</th><th>in_tok</th><th>out_tok</th>
       {% for key, md in metric_defs.items() %}<th title="{{ md.key }}">{{ md.display_name }}<br><span class="muted small">{{ md.unit or '' }}</span></th>{% endfor %}
       <th>日志文件</th>
     </tr>
@@ -55,12 +55,41 @@
   {% for cr in run.case_results %}
     <tr>
       <td class="mono" title="{{ cr.description or '' }}">{{ cr.case_key }}</td>
+      <td>{{ cr.case_params.get('max_concurrency', cr.case_params.get('concurrency', '—')) }}</td>
       <td>{{ cr.n_measured if cr.n_measured is not none else '—' }}</td>
       <td>{{ cr.err_count if cr.err_count is not none else '—' }}</td>
       <td>{{ cr.in_tok if cr.in_tok is not none else '—' }}</td>
       <td>{{ cr.out_tok if cr.out_tok is not none else '—' }}</td>
       {% for key in metric_defs %}
-        <td>{{ cr.metrics.get(key) | fmt }}</td>
+        <td>
+          {% if key == 'spec_decode_acceptance_rate' and cr.spec_decode %}
+            {% set spec = cr.spec_decode %}
+            {% set statuses = {'incomplete':'采集不完整', 'no_targets':'未配置', 'no_drafts':'无投机数据'} %}
+            {% set label = statuses.get(spec.status, cr.metrics.get(key) | metric_value(key)) %}
+            {% if spec.nodes %}
+            <details>
+              <summary>{{ label }}</summary>
+              <div class="muted small">{{ spec.source }} · {{ spec.scope }}</div>
+              <table>
+                <thead><tr><th>节点</th><th>草稿 Tokens</th><th>接受 Tokens</th><th>接受率</th><th>状态</th></tr></thead>
+                <tbody>
+                {% for node in spec.nodes %}
+                  <tr><td>{{ node.node }}</td>
+                    <td>{{ node.get('draft_tokens') | metric_value('spec_decode_draft_tokens') }}</td>
+                    <td>{{ node.get('accepted_tokens') | metric_value('spec_decode_accepted_tokens') }}</td>
+                    <td>{{ node.acceptance_rate | metric_value(key) }}</td>
+                    <td>{{ statuses.get(node.status, '正常') }}</td></tr>
+                {% endfor %}
+                  <tr><th>集群</th>
+                    <td>{{ cr.metrics.get('spec_decode_draft_tokens') | metric_value('spec_decode_draft_tokens') }}</td>
+                    <td>{{ cr.metrics.get('spec_decode_accepted_tokens') | metric_value('spec_decode_accepted_tokens') }}</td>
+                    <td>{{ label }}</td><td>{{ spec.collected_nodes }}/{{ spec.expected_nodes }}</td></tr>
+                </tbody>
+              </table>
+            </details>
+            {% else %}{{ label }}{% endif %}
+          {% else %}{{ cr.metrics.get(key) | metric_value(key) }}{% endif %}
+        </td>
       {% endfor %}
       <td class="case-log-files">
         {% if cr.logs %}
@@ -72,7 +101,7 @@
     </tr>
     {% if cr.logs %}
     <tr class="case-log-row" id="case-log-row-{{ run.id }}-{{ loop.index }}" hidden>
-      <td colspan="{{ metric_defs | length + 6 }}">
+      <td colspan="{{ metric_defs | length + 7 }}">
         <div class="case-log-panel">
           {% with logs=cr.logs %}{% include "partials/case_log_files.html" %}{% endwith %}
         </div>

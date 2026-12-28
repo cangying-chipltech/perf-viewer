@@ -125,8 +125,8 @@
           {% if not m or m.missing %}
           <span class="muted small">缺少数据</span>
           {% else %}
-          <span class="mono"><strong>{{ m.best.value | fmt }}</strong>{% if m.fallback %}<sup>*</sup>{% endif %}</span>
-          <div class="muted small">[{{ m.best.min | fmt }}, {{ m.best.max | fmt }}] · {{ m.best.n_runs }} runs
+          <span class="mono"><strong>{{ m.best.value | metric_value(m.key) }}</strong>{% if m.fallback %}<sup>*</sup>{% endif %}</span>
+          <div class="muted small">[{{ m.best.min | metric_value(m.key) }}, {{ m.best.max | metric_value(m.key) }}] · {{ m.best.n_runs }} runs
           </div>
           {% if m.best.run_id %}
           <div class="muted small">记录 #{{ m.best.run_id }}</div>

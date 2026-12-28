@@ -179,7 +179,7 @@
   <tbody>
   {% for md in metric_defs %}
     <tr><td class="mono">{{ md.key }}</td><td>{{ md.display_name }}</td>
-      <td>{{ md.unit or '' }}</td><td>{{ '越低越好' if md.direction == 'lower' else '越高越好' }}</td></tr>
+      <td>{{ md.unit or '' }}</td><td>{{ {'lower':'越低越好','higher':'越高越好','stat':'统计值'}[md.direction] }}</td></tr>
   {% endfor %}
   </tbody>
 </table>

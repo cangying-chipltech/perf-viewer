@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS metric_def (
     key TEXT PRIMARY KEY,
     display_name TEXT NOT NULL,
     unit TEXT,
-    direction TEXT NOT NULL CHECK(direction IN ('lower','higher'))
+    direction TEXT NOT NULL CHECK(direction IN ('lower','higher','stat'))
 );
 
 CREATE TABLE IF NOT EXISTS node (

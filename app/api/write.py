@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from .. import config
+from ..adapters import AdapterError
 from ..db import get_db
 from ..importer import ImportError_, extract_zip, import_runs, now_iso
 from ..security import check_token
@@ -67,7 +68,7 @@ def api_import(files: list[UploadFile] = File(...),
                 raise HTTPException(400, str(exc))
         try:
             report = import_runs(root, manifest_data, source="http", dry_run=dry_run)
-        except ImportError_ as exc:
+        except (ImportError_, AdapterError) as exc:
             raise HTTPException(400, str(exc))
         return report
     finally:

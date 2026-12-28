@@ -116,10 +116,10 @@
       {% for cfg in cmp.configs %}
       {% set v = m.by_config.get(cfg.config_id) %}
       <td class="value-cell{% if cfg.config_id in m.best %} better{% endif %}">
-        {% if v %}{{ v.mean | fmt }} <span class="muted small">n={{ v.n }}</span>
-        {% if v.rel is not none %}
+        {% if v %}{{ v.mean | metric_value(m.key) }} <span class="muted small">n={{ v.n }}</span>
+        {% if v.rel is not none or m.key == 'spec_decode_acceptance_rate' %}
         {% if cfg.label == m.rel_base_label %}<div class="muted small">基准</div>
-        {% else %}<div class="muted small" title="相对 {{ m.rel_base_label }} 的差值百分比（正值表示数值更大）">{{ v.rel | pct }} vs {{ m.rel_base_label }}</div>{% endif %}
+        {% else %}<div class="muted small">{{ (v.mean | change(v.base_mean, m.key)) if m.key == 'spec_decode_acceptance_rate' else (v.rel | pct) }} vs {{ m.rel_base_label }}</div>{% endif %}
         {% endif %}
         {% else %}<span class="muted">—</span>{% endif %}
       </td>
