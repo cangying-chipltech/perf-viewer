@@ -110,16 +110,16 @@
         {% if c.params %}<div class="muted small">{{ c.params | short(60) }}</div>{% endif %}
       </td>
       {% endif %}
-      <td title="{{ '越高越好' if m.def.direction == 'higher' else '越低越好' }}">
+      <td title="{{ {'lower':'越低越好','higher':'越高越好','stat':'仅参考，不计分'}[m.def.direction] }}">
         {{ m.def.display_name }}{% if m.def.unit %} <span class="muted small">{{ m.def.unit }}</span>{% endif %}
       </td>
       {% for cfg in cmp.configs %}
       {% set v = m.by_config.get(cfg.config_id) %}
       <td class="value-cell{% if cfg.config_id in m.best %} better{% endif %}">
         {% if v %}{{ v.mean | metric_value(m.key) }} <span class="muted small">n={{ v.n }}</span>
-        {% if v.rel is not none or m.key == 'spec_decode_acceptance_rate' %}
+        {% if v.rel is not none or m.key in rate_keys %}
         {% if cfg.label == m.rel_base_label %}<div class="muted small">基准</div>
-        {% else %}<div class="muted small">{{ (v.mean | change(v.base_mean, m.key)) if m.key == 'spec_decode_acceptance_rate' else (v.rel | pct) }} vs {{ m.rel_base_label }}</div>{% endif %}
+        {% else %}<div class="muted small">{{ (v.mean | change(v.base_mean, m.key)) if m.key in rate_keys else (v.rel | pct) }} vs {{ m.rel_base_label }}</div>{% endif %}
         {% endif %}
         {% else %}<span class="muted">—</span>{% endif %}
       </td>

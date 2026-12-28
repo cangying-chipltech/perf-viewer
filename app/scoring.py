@@ -30,7 +30,7 @@ from itertools import combinations
 
 from . import cache
 from .config import DEFAULT_SCORING
-from .normalize import COUNTS, RATE, rate_mean
+from .normalize import COUNTS, ESTIMATE, RATE, rate_mean
 from .repro import resolve_repro
 from .scope import effective_scenario_ids, parse_config_ids
 
@@ -76,7 +76,7 @@ def _select_best_record(by_metric: dict, metric_defs: dict,
     """
     records: dict = {}
     for metric, entries in by_metric.items():
-        if metric not in metric_defs:
+        if metric not in metric_defs or metric == ESTIMATE:
             continue
         for node, value, run_id in entries:
             record = records.setdefault(
@@ -549,6 +549,8 @@ def load_comparison(conn, scenario_id: int, suite_id: int | None = None,
             for ca, cb in combinations(cid_with_data, 2):
                 metric_details = {}
                 for metric in metric_keys:
+                    if metric == ESTIMATE:
+                        continue
                     a_cell = cells.get(ca, {}).get(metric)
                     b_cell = cells.get(cb, {}).get(metric)
                     if not a_cell or not b_cell:
@@ -793,7 +795,8 @@ def cached_comparison(conn, scenario_id: int, suite_id: int | None = None,
     if node_labels:
         known = {r["label"] for r in conn.execute("SELECT label FROM node").fetchall()}
         normalized_nodes = tuple(sorted({n for n in node_labels if n in known})) or None
-    key = (scenario_id, suite_id,
+    revision = conn.execute("SELECT value FROM meta WHERE key='backfill_revision'").fetchone()
+    key = (revision[0] if revision else None, scenario_id, suite_id,
            tuple(sorted(config_ids)) if config_ids else None,
            normalized_nodes)
     hit = cache.cache_get(key)

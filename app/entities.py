@@ -6,7 +6,7 @@ import re
 import shlex
 from typing import Any
 
-from .normalize import METRIC_SEED
+from .normalize import METRIC_SEED, RATE
 from .security import redact, redact_cmd
 
 _FLAG_ALIASES = {
@@ -366,6 +366,8 @@ def normalize_deploy(deploy: Any) -> dict:
 
 
 def seed_metric_defs(conn) -> None:
+    conn.execute("UPDATE metric_def SET display_name = '实际接受率' WHERE key = ?"
+                 " AND display_name = '投机解码接受率'", (RATE,))
     for key, display, unit, direction in METRIC_SEED:
         conn.execute(
             "INSERT OR IGNORE INTO metric_def(key, display_name, unit, direction) VALUES(?,?,?,?)",

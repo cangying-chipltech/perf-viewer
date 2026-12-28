@@ -496,7 +496,7 @@
       const entry = data[caseSel.value];
       if (!entry) return;
       const series = entry.metrics[metricSel.value] || [];
-      const isRate = metricSel.value === 'spec_decode_acceptance_rate';
+      const isRate = ['spec_decode_acceptance_rate', 'spec_decode_acceptance_rate_estimated'].includes(metricSel.value);
       const formatRate = value => value == null ? '-' : (value * 100).toFixed(2) + '%';
       const names = series.map(function (s) { return s.name; });
       const values = series.map(function (s) {

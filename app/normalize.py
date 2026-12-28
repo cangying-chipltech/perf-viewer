@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 RATE = "spec_decode_acceptance_rate"
+ESTIMATE = "spec_decode_acceptance_rate_estimated"
+RATES = (RATE, ESTIMATE)
 TOTAL = "total_tokens_per_second"
 ACCEPTED = "spec_decode_accepted_tokens"
 DRAFT = "spec_decode_draft_tokens"
@@ -21,7 +23,8 @@ METRIC_SEED = [
     ("itl_p99_ms", "ITL P99", "ms", "lower"),
     ("out_tps", "输出吞吐", "tok/s", "higher"),
     (TOTAL, "总吞吐", "tok/s", "higher"),
-    (RATE, "投机解码接受率", "%", "higher"),
+    (RATE, "实际接受率", "%", "higher"),
+    (ESTIMATE, "预估接受率", "%", "stat"),
     (LENGTH, "平均接受长度", "tokens", "higher"),
     (ACCEPTED, "接受 Token 数", "tokens", "stat"),
     (DRAFT, "草稿 Token 数", "tokens", "stat"),
@@ -105,4 +108,5 @@ def rate_mean(rows):
 
 
 def empty_metrics() -> dict[str, Optional[float]]:
-    return {k: None for k in METRIC_KEYS}
+    # Optional estimates must not change the signatures of older adapter outputs.
+    return {k: None for k in METRIC_KEYS if k != ESTIMATE}

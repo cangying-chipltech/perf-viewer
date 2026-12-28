@@ -4,7 +4,7 @@ import pytest
 
 from app.db import get_db
 from app.importer import refresh_run_signatures
-from app.normalize import ACCEPTED, DRAFT, LENGTH, RATE, TOTAL
+from app.normalize import ACCEPTED, DRAFT, ESTIMATE, LENGTH, RATE, TOTAL
 from app.scoring import load_comparison
 from conftest import make_catalog, make_run, make_scenario
 
@@ -82,14 +82,16 @@ def test_pk_weighted_mean(client):
         sid = make_scenario(conn, model, suite)
         for a, d, total in [(80, 100, 100), (10, 10, 200)]:
             _, cfg = make_run(conn, model, suite, cases, 'a', {'tp': 1}, 'lb',
-                              [{RATE: a / d, ACCEPTED: a, DRAFT: d, TOTAL: total}])
+                              [{RATE: a / d, ACCEPTED: a, DRAFT: d, TOTAL: total, ESTIMATE: .5}])
         _, other = make_run(conn, model, suite, cases, 'b', {'tp': 2}, 'lb',
-                            [{RATE: .9286, TOTAL: 300}])
+                            [{RATE: .9286, TOTAL: 300, ESTIMATE: .4}])
         case = load_comparison(conn, sid)['suites'][0]['cases'][0]
-        assert set(case['metric_keys']) == {RATE, TOTAL}
+        assert set(case['metric_keys']) == {RATE, TOTAL, ESTIMATE}
+        assert ESTIMATE not in case['pairwise'][0]['metrics']
         cells = case['cells'][cfg['id']]
         assert cells[RATE]['same']['lb']['value'] == 90 / 110
         assert cells[TOTAL]['same']['lb']['value'] == 150
     page = client.get(f'/partials/scenarios/{sid}/pk_case', params={
         'case': cases[0]['id'], 'pk_a': cfg['id'], 'pk_b': other['id']}).text
     assert '81.82%' in page and '92.86%' in page and '+11.04 pp' in page
+    assert '预估接受率' in page and '-10.00 pp' in page

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import config
 from .adapters import AdapterError, detect_adapter
+from .backfill import enrich_run, original_metrics
 from .adapters.base import as_runs
 from .db import get_db, get_db_dryrun
 from .entities import (ensure_case, ensure_suite, normalize_deploy, register_config,
@@ -122,9 +123,12 @@ def refresh_run_signatures(conn) -> int:
     updated = 0
     for r in runs:
         try:
-            meta = json.loads(r['manifest'] or '{}').get('case_meta') or {}
+            manifest = json.loads(r['manifest'] or '{}')
+            meta = manifest.get('case_meta') or {}
+            sources = manifest.get('metric_sources', {})
             cases = [
-                _case_payload(cr["case_key"], json.loads(cr["metrics"]), cr["n_measured"],
+                _case_payload(cr["case_key"], original_metrics(json.loads(cr["metrics"]),
+                              sources.get(cr['case_key'], {})), cr["n_measured"],
                               cr["err_count"], cr["in_tok"], cr["out_tok"],
                               meta.get(cr['case_key'], {}).get('spec_decode'))
                 for cr in by_run.get(r["id"], [])
@@ -401,6 +405,8 @@ def import_runs(root: Path, manifest: dict, source: str = "", dry_run: bool = Fa
                         _apply_execution_name_override(conn, dup["id"], execution_name_override)
                         merged = _merge_duplicate_run(
                             conn, batch_dir, root, dup["id"], run, manifest, seen_files, report)
+                        if merged:
+                            entry['recovered'] = enrich_run(conn, dup['id'], True)
                     conn.execute("RELEASE SAVEPOINT run_sp")
                     entry.update({"status": "duplicate", "existing_run_id": dup["id"]})
                     if merged:
@@ -440,6 +446,7 @@ def import_runs(root: Path, manifest: dict, source: str = "", dry_run: bool = Fa
                     continue
 
                 run_meta = redact(dict(run.meta))
+                run_meta.pop('metric_sources', None)
                 run_meta["case_meta"] = {c.case_key: redact(c.meta) for c in run.cases if c.meta}
                 case_repro = {
                     c.case_key: redact_cmd(c.repro_cmd.strip())
@@ -476,6 +483,9 @@ def import_runs(root: Path, manifest: dict, source: str = "", dry_run: bool = Fa
                                           run_id, None, seen_files)
                     if res:
                         run_arts.append((str(safe_rel_path(art.path)), res))
+                recovered = enrich_run(conn, run_id, True)
+                if recovered:
+                    entry['recovered'] = recovered
                 conn.execute("RELEASE SAVEPOINT run_sp")
                 for rel, res in run_arts:
                     consumed.add(rel)

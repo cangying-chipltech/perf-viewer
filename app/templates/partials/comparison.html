@@ -128,7 +128,7 @@
             <td class="metric-name">
               {{ row.metric_def.display_name }}
               <span class="muted small">{{ row.metric_def.key }} · {{ row.metric_def.unit or '' }} ·
-                {{ '越低越好' if row.metric_def.direction == 'lower' else '越高越好' }}</span>
+                {{ {'lower':'越低越好','higher':'越高越好','stat':'仅参考，不计分'}[row.metric_def.direction] }}</span>
             </td>
             {% for cell in row.cells %}
               {% if cell.value is none %}

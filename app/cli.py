@@ -130,6 +130,12 @@ def cmd_audit(args) -> int:
     return 0 if report["ok"] else 1
 
 
+def cmd_backfill(args) -> int:
+    from .backfill import backfill
+    print(json.dumps(backfill(args.run_id, args.apply), ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_serve(args) -> int:
     import uvicorn
     from . import config
@@ -157,6 +163,13 @@ def main(argv=None) -> int:
     p_audit = sub.add_parser("audit", help="检查配置集部署信息与各 run 记录是否一致")
     p_audit.add_argument("--json", action="store_true")
     p_audit.set_defaults(handler=cmd_audit)
+
+    p_fill = sub.add_parser('backfill-metrics', help='从运行归档补充总吞吐和预估接受率（默认预览）')
+    mode = p_fill.add_mutually_exclusive_group()
+    mode.add_argument('--dry-run', action='store_true')
+    mode.add_argument('--apply', action='store_true', help='备份数据库并写入')
+    p_fill.add_argument('--run-id', type=int)
+    p_fill.set_defaults(handler=cmd_backfill)
 
     p_serve = sub.add_parser("serve", help="启动 Web 服务")
     p_serve.add_argument("--host", default=None)

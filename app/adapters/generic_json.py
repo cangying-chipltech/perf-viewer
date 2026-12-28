@@ -11,7 +11,7 @@ import json
 import sys
 from pathlib import Path
 
-from ..normalize import (ACCEPTED, COUNTS, DRAFT, LENGTH, RATE, TOTAL,
+from ..normalize import (ACCEPTED, COUNTS, DRAFT, LENGTH, RATE, RATES, TOTAL,
                          NormalizedCase, NormalizedRun)
 from .base import AdapterError
 
@@ -103,7 +103,7 @@ def _from_dict(data: dict, manifest: dict) -> NormalizedRun:
                 raise AdapterError(f"{key} 必须是非负整数")
             if type(value) not in (int, float) or not abs(value) <= sys.float_info.max:
                 raise AdapterError(f"{key} 必须是有限数值")
-            if key == RATE and not 0 <= value <= 1:
+            if key in RATES and not 0 <= value <= 1:
                 raise AdapterError(f"{key} 必须在 0 到 1 之间")
             if key in (TOTAL, LENGTH) and value < 0:
                 raise AdapterError(f"{key} 不能为负数")

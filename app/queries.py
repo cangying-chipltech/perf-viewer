@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 
 from .config import DEFAULT_SCORING
-from .normalize import COUNTS, RATE, rate_mean
+from .normalize import COUNTS, ESTIMATE, RATE, RATES, rate_mean
 from .groups import group_configs
 from .scope import effective_scenario_ids, parse_config_ids, parse_source_scenario_ids
 from .scoring import cached_comparison
@@ -219,6 +219,7 @@ def run_detail(conn, run_id: int) -> dict | None:
             " WHERE cr.run_id = ? ORDER BY tc.sort_order, tc.id", (run_id,)).fetchall():
         item = dict(cr)
         item["metrics"] = json.loads(item["metrics"])
+        item['metric_sources'] = run['manifest'].get('metric_sources', {}).get(item['case_key'], {})
         meta = (run['manifest'].get('case_meta') or {}).get(item['case_key'], {})
         if meta.get('spec_decode'):
             item['spec_decode'] = meta['spec_decode']
@@ -523,7 +524,9 @@ def run_comparison(conn, a_id: int, b_id: int) -> dict | None:
             metric_def = defs.get(mk) or {
                 "key": mk, "display_name": mk, "unit": "", "direction": "lower"}
             diff = rel = better = None
-            if va is not None and vb is not None and params_match and mk not in COUNTS:
+            if mk == ESTIMATE and va is not None and vb is not None and params_match:
+                diff = vb - va
+            elif va is not None and vb is not None and params_match and mk not in COUNTS:
                 diff = vb - va
                 rel = diff / abs(va) if va and mk != RATE else None
                 denom = max(abs(va), abs(vb))
@@ -831,14 +834,14 @@ def _metric_comparison(conn, configs, base_id, epsilon, keyed_rows):
             base_mean = stats[base_cid]["mean"] if base_cid is not None else None
             for stat in stats.values():
                 stat['base_mean'] = base_mean
-                if mk == RATE or base_mean is None or abs(base_mean) < 1e-12:
+                if mk in RATES or base_mean is None or abs(base_mean) < 1e-12:
                     stat["rel"] = None
                 else:
                     stat["rel"] = (stat["mean"] - base_mean) / abs(base_mean)
             rel_base_label = config_labels.get(base_cid) if base_cid else None
             best: list[int | str] = []
             tie = False
-            if len(stats) >= 2:
+            if len(stats) >= 2 and mk != ESTIMATE:
                 compared += 1
                 lower = (metric_def.get("direction") or "lower") == "lower"
                 means = [v["mean"] for v in stats.values()]

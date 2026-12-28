@@ -88,6 +88,11 @@
               </table>
             </details>
             {% else %}{{ label }}{% endif %}
+          {% elif cr.metric_sources and cr.metric_sources.get(key) %}
+            {% set source = cr.metric_sources[key] %}
+            <a href="/api/artifacts/{{ source.artifact_id }}" target="_blank" rel="noopener"
+               title="查看 {{ source.tool }} 原始日志：{{ source.path }}">{{ cr.metrics.get(key) | metric_value(key) }}</a>
+            {% if key == 'spec_decode_acceptance_rate_estimated' %}<div class="muted small">EvalScope 估算</div>{% endif %}
           {% else %}{{ cr.metrics.get(key) | metric_value(key) }}{% endif %}
         </td>
       {% endfor %}

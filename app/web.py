@@ -14,7 +14,7 @@ from . import config
 from .ansi import render_ansi
 from .audit import deploy_audit
 from .db import get_db
-from .normalize import COUNTS, LENGTH, RATE, TOTAL, rate_mean
+from .normalize import COUNTS, ESTIMATE, LENGTH, RATE, RATES, TOTAL, rate_mean
 from .entities import (DOCKER_KEY_ORDER, docker_args, normalize_params,
                        parse_serve_flags)
 from .groups import group_configs
@@ -70,7 +70,7 @@ def _pct(value):
 def _metric(value, key):
     if value is not None and key in COUNTS:
         return f"{value:,}"
-    if value is not None and key == RATE:
+    if value is not None and key in RATES:
         return f"{value:.2%}"
     if value is not None and key == TOTAL:
         return f"{value:,.2f}".rstrip("0").rstrip(".")
@@ -80,12 +80,13 @@ def _metric(value, key):
 def _change(b, a, key):
     if a is None or b is None:
         return "—"
-    if key == RATE:
+    if key in RATES:
         return f"{(b - a) * 100:+.2f} pp"
     return f"{(b - a) / abs(a):+.2%}" if a else "—"
 
 
 templates.env.filters["metric_value"] = _metric
+templates.env.globals['rate_keys'] = RATES
 templates.env.filters["change"] = _change
 templates.env.filters["fmt"] = _fmt
 templates.env.filters["short"] = _short
@@ -225,7 +226,7 @@ def build_table(comp: dict, suite_out: dict, mode: str) -> list[dict]:
             present = [v for v in raw_values if v is not None]
             row_best = (min(present) if direction == "lower" else max(present)) if present else None
             for cell, value in zip(cells, raw_values):
-                if value is None or row_best is None:
+                if value is None or row_best is None or metric == ESTIMATE:
                     cell["mark"] = ""
                     cell["score"] = None
                     continue
@@ -297,7 +298,7 @@ def build_node_matrix(comp: dict, suite_out: dict) -> list[dict]:
                         "value": rep["value"],
                         "adjusted": rep.get("adjusted"),
                         "n_runs": rep.get("n_runs"),
-                        "mark": ("win" if has_loss and rep["value"] == best
+                        "mark": "" if metric == ESTIMATE else ("win" if has_loss and rep["value"] == best
                                  else _mark(scores[cid])),
                     }
                     for cid, rep in reps.items()
@@ -765,7 +766,7 @@ def best_data_view(comp: dict, cfg_id: int) -> list[dict]:
             suite_out.get("recommended_config_id") or (order[0] if order else cfg_id))
         suite_metric_keys = set()
         for case_out in suite_out["cases"]:
-            suite_metric_keys.update(case_out.get("metric_keys") or [])
+            suite_metric_keys.update(set(case_out.get("metric_keys") or []) - {ESTIMATE})
         preferred = [focus_id] + [cid for cid in order if cid != focus_id]
         cases = []
         for case_out in suite_out["cases"]:
@@ -775,7 +776,7 @@ def best_data_view(comp: dict, cfg_id: int) -> list[dict]:
             # 优先选指标覆盖完整的记录；没有完整记录时退回覆盖最多的记录。
             with_record = [cid for cid in preferred if records.get(cid)]
             complete = [cid for cid in with_record
-                        if all(key in records[cid]["metrics"] for key in case_metric_keys)]
+                         if all(key in records[cid]["metrics"] for key in case_metric_keys if key != ESTIMATE)]
             pool = complete or with_record
             source_id = pool[0] if pool else next(
                 (cid for cid in preferred if cells.get(cid)), None)
@@ -805,8 +806,8 @@ def best_data_view(comp: dict, cfg_id: int) -> list[dict]:
                     "source_config_name": configs[source_id]["name"],
                     "source_rank": rank_by_id.get(source_id),
                 })
-            if (not metrics or any(metric.get("missing") for metric in metrics)
-                    or {metric["key"] for metric in metrics} != suite_metric_keys):
+            if (not metrics or any(metric.get("missing") for metric in metrics if metric['key'] != ESTIMATE)
+                    or {metric["key"] for metric in metrics if metric['key'] != ESTIMATE} != suite_metric_keys):
                 continue
             sources = []
             if source_id != focus_id:
@@ -1765,7 +1766,7 @@ def page_run(request: Request, run_id: int):
             raise HTTPException(404, "run 不存在")
         metric_defs = {r["key"]: dict(r) for r in
                        conn.execute("SELECT * FROM metric_def").fetchall()}
-        primary = ('ttft_mean_s', 'tpot_mean_ms', 'out_tps', TOTAL, RATE)
+        primary = ('ttft_mean_s', 'tpot_mean_ms', 'out_tps', TOTAL, RATE, ESTIMATE)
         metric_defs = {k: metric_defs[k] for k in dict.fromkeys((*primary, *metric_defs))
                        if k in metric_defs and (k not in (*COUNTS, LENGTH) or any(
                            cr['metrics'].get(k) is not None for cr in run['case_results']))}
