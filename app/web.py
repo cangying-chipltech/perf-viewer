@@ -17,8 +17,9 @@ from .db import get_db
 from .entities import (DOCKER_KEY_ORDER, docker_args, normalize_params,
                        parse_serve_flags)
 from .groups import group_configs
-from .queries import (model_detail, model_summaries, node_config_comparison,
+from .queries import (all_node_configs, cross_node_config_comparison, execution_groups, grouped_comparison, grouped_runs, grouped_runs_by_node, model_detail, model_summaries, node_config_comparison,
                       node_configs, run_comparison, run_detail, runs_by_node,
+                      execution_groups,
                       scenario_detail)
 from .repro import resolve_repro
 from .scope import effective_scenario_ids, parse_config_ids, parse_source_scenario_ids
@@ -1474,7 +1475,9 @@ RUNS_PAGE_SIZE = 200
 
 @router.get("/runs")
 def page_runs(request: Request, page: int = Query(default=1, ge=1),
-              node: str | None = Query(default=None)):
+              node: str | None = Query(default=None),
+              execution_group: str | None = Query(default=None),
+              config: str | None = Query(default=None)):
     offset = (page - 1) * RUNS_PAGE_SIZE
     with get_db() as conn:
         node_options = [dict(r) for r in conn.execute(
@@ -1483,7 +1486,29 @@ def page_runs(request: Request, page: int = Query(default=1, ge=1),
             node = None
         if node and not any(n["label"] == node for n in node_options):
             raise HTTPException(404, "节点不存在")
-        data = runs_by_node(conn, limit=RUNS_PAGE_SIZE, offset=offset, node_label=node)
+        config_sql = (
+            "SELECT DISTINCT cfg.name FROM run r "
+            "JOIN config_set cfg ON cfg.id = r.config_id"
+        )
+        config_params = []
+        if node:
+            config_sql += " JOIN node n ON n.id = r.node_id WHERE n.label = ?"
+            config_params.append(node)
+        config_sql += " ORDER BY cfg.name"
+        config_options = [r["name"] for r in conn.execute(
+            config_sql, config_params).fetchall()]
+        if config == "":
+            config = None
+        if config and config not in config_options:
+            config = None
+        groups = execution_groups(conn, node_label=node, config_name=config)
+        if execution_group == "":
+            execution_group = None
+        if execution_group and execution_group not in groups:
+            raise HTTPException(404, "执行归组不存在")
+        data = runs_by_node(conn, limit=RUNS_PAGE_SIZE, offset=offset,
+                            node_label=node, execution_group=execution_group,
+                            config_name=config)
     total = data["total"]
     pages = max(1, (total + RUNS_PAGE_SIZE - 1) // RUNS_PAGE_SIZE)
     shown = sum(len(n["runs"]) for n in data["nodes"])
@@ -1491,6 +1516,8 @@ def page_runs(request: Request, page: int = Query(default=1, ge=1),
         "nodes": data["nodes"], "total": total, "page": page, "pages": pages,
         "page_size": RUNS_PAGE_SIZE, "start": offset + 1 if shown else 0,
         "end": offset + shown, "node_options": node_options, "selected_node": node,
+        "execution_groups": groups, "selected_execution_group": execution_group,
+        "config_options": config_options, "selected_config": config,
     })
 
 
@@ -1520,20 +1547,134 @@ def page_run_compare(request: Request, a: int = Query(...), b: int = Query(...))
     })
 
 
+@router.get("/runs/groups")
+def page_run_groups(request: Request, node: str | None = Query(default=None),
+                    config: str | None = Query(default=None)):
+    with get_db() as conn:
+        node_options = [dict(r) for r in conn.execute(
+            "SELECT id, label, description FROM node ORDER BY label").fetchall()]
+        if node == "":
+            node = None
+        if node and not any(n["label"] == node for n in node_options):
+            raise HTTPException(404, "节点不存在")
+        config_sql = "SELECT DISTINCT cfg.name FROM run r JOIN config_set cfg ON cfg.id=r.config_id"
+        args = []
+        if node:
+            config_sql += " JOIN node n ON n.id=r.node_id WHERE n.label=?"
+            args.append(node)
+        config_options = [r["name"] for r in conn.execute(
+            config_sql + " ORDER BY cfg.name", args).fetchall()]
+        if config == "":
+            config = None
+        if config and config not in config_options:
+            config = None
+        groups = grouped_runs(conn, node, config)
+        groups_by_node = grouped_runs_by_node(conn, node, config)
+    return templates.TemplateResponse(request, "run_groups.html", {
+        "groups": groups, "node_options": node_options, "config_options": config_options,
+        "groups_by_node": groups_by_node,
+        "selected_node": node, "selected_config": config,
+    })
+
+
+@router.get("/runs/groups/compare")
+def page_run_groups_compare(request: Request, group: list[str] = Query(default=[]),
+                            node: str | None = Query(default=None),
+                            config: str | None = Query(default=None),
+                            base: str | None = Query(default=None)):
+    selections = []
+    for item in dict.fromkeys(group):
+        if "::" not in item:
+            continue
+        item_node, name = item.split("::", 1)
+        selections.append((item_node, name))
+    if len(selections) < 2:
+        raise HTTPException(400, "至少选择两个归组")
+    if base is not None and base not in [f"{n}::{g}" for n, g in selections]:
+        raise HTTPException(400, "基线归组必须在所选归组中")
+    with get_db() as conn:
+        comparison = grouped_comparison(conn, selections, node, config, base)
+        if not comparison:
+            raise HTTPException(404, "归组不存在或不匹配当前筛选条件")
+        config_ids = list(dict.fromkeys(cid for col in comparison["configs"] for cid in col["config_ids"]))
+        config_rows = conn.execute(
+            "SELECT * FROM config_set WHERE id IN ({})".format(
+                ",".join("?" * len(config_ids))), config_ids).fetchall()
+    config_map = {}
+    for row in config_rows:
+        item = dict(row)
+        item["params"] = json.loads(item.get("params") or "{}")
+        item["deploy"] = json.loads(item.get("deploy") or "{}")
+        config_map[item["id"]] = item
+    comparison["param_diff"] = deploy_compare_view(
+        {"configs": config_map}, config_ids, diff=True) if len(config_ids) > 1 else None
+    comparison["anchor"] = "run-group-compare"
+    return templates.TemplateResponse(request, "run_groups_compare.html", {
+        "cmp": comparison, "filters": {k: v for k, v in (("node", node), ("config", config)) if v},
+    })
+
+
 @router.get("/runs/configs")
-def page_node_configs(request: Request, node: str | None = Query(default=None)):
+def page_node_configs(request: Request, node: str | None = Query(default=None),
+                      config: str | None = Query(default=None)):
     with get_db() as conn:
         nodes = [dict(r) for r in conn.execute(
             "SELECT id, label, description FROM node ORDER BY label").fetchall()]
         data = node_configs(conn, node) if node else None
+        all_configs = all_node_configs(conn) if not node else []
+        config_options = [r["name"] for r in conn.execute(
+            "SELECT DISTINCT name FROM config_set ORDER BY name").fetchall()]
+    if config and config not in config_options:
+        config = None
+    configs = data["configs"] if data else all_configs
+    if config:
+        configs = [item for item in configs if item["config_name"] == config]
+    configs_by_node = []
+    by_node = {}
+    for item in configs:
+        label = item.get("node_label") or (data["node"]["label"] if data else "")
+        by_node.setdefault(label, []).append(item)
+    for label, items in sorted(by_node.items()):
+        configs_by_node.append({"label": label, "configs": items})
     if node and not data:
         raise HTTPException(404, "节点不存在")
     return templates.TemplateResponse(request, "node_configs.html", {
         "nodes": nodes, "node": data["node"] if data else None,
-        "configs": data["configs"] if data else [],
+        "configs": configs, "config_options": config_options, "selected_config": config,
+        "configs_by_node": configs_by_node,
         "scenarios": data["scenarios"] if data else [],
         "selected_node": node,
     })
+
+
+@router.get("/runs/configs/compare-cross")
+def page_cross_node_config_compare(request: Request,
+                                   target: list[str] = Query(default=[]),
+                                   base: str | None = Query(default=None)):
+    targets = []
+    for value in dict.fromkeys(target):
+        if "::" not in value:
+            continue
+        node, config_id = value.rsplit("::", 1)
+        try:
+            targets.append((node, int(config_id)))
+        except ValueError:
+            continue
+    with get_db() as conn:
+        try:
+            comparison = cross_node_config_comparison(conn, targets, base)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    config_map = {c["config_id"]: {"id": c["config_id"], "name": c["config_name"],
+                                   "label": c["label"], "params": c["params"],
+                                   "deploy": c["deploy"], "fingerprint": c["fingerprint"]}
+                  for c in comparison["configs"]}
+    comparison["param_diff"] = deploy_compare_view({"configs": config_map},
+                                                    list(config_map), diff=True)
+    comparison["anchor"] = "cross-node-config-compare"
+    comparison["cross_node"] = True
+    return templates.TemplateResponse(request, "node_config_compare.html", {"cmp": comparison,
+                                                                              "cross_node": True})
 
 
 def _legacy_node_redirect(request: Request) -> RedirectResponse:
@@ -1592,6 +1733,8 @@ def legacy_node_scenario_compare(request: Request):
     return _legacy_node_redirect(request)
 
 
+# Keep the static /runs/groups routes above this dynamic route. FastAPI matches
+# routes in declaration order and otherwise treats "groups" as a run_id.
 @router.get("/runs/{run_id}")
 def page_run(request: Request, run_id: int):
     with get_db() as conn:

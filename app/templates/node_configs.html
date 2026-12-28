@@ -2,7 +2,9 @@
 {% block title %}节点覆盖配置 · 配置对比 · perf-viewer{% endblock %}
 {% block content %}
 <p class="crumb"><a href="/">模型</a> / <a href="/runs">运行结果</a> / 节点配置对比</p>
-<h1>节点覆盖配置</h1>
+<h1>配置对比</h1>
+<p class="drill-nav"><a class="link-btn" href="/runs">运行记录 →</a>
+  <a class="link-btn" href="/runs/groups">归组记录 →</a></p>
 
 <form method="get" action="/runs/configs" class="inline-form node-select-form">
   <label>节点
@@ -15,29 +17,37 @@
       {% endfor %}
     </select>
   </label>
-  <button type="submit">查看覆盖配置</button>
+  <label>配置
+    <select name="config" id="config-filter">
+      <option value="">全部配置</option>
+    </select>
+  </label>
+  <button type="submit">筛选配置</button>
 </form>
 
 {% if not nodes %}
 <p class="empty">暂无节点。请先导入运行数据。</p>
-{% elif not node %}
-<p class="empty">选择一个节点，查看该节点覆盖的配置并进行配置对比。</p>
+{% elif not node and not configs %}
+<p class="empty">暂无可对比的配置运行数据。</p>
 {% else %}
-<p class="muted">节点 <span class="mono">{{ node.label }}</span>
+<p class="muted">{% if node %}节点 <span class="mono">{{ node.label }}</span>
   {% if node.description %}· {{ node.description }}{% endif %}
-  · 覆盖 {{ scenarios | length }} 个场景、{{ configs | length }} 个配置。
-  勾选同一模型的至少两个配置后点击「对比所选配置」。</p>
+  · 覆盖 {{ scenarios | length }} 个场景、{% endif %}{{ configs | length }} 个配置。
+  勾选同一模型的至少两个配置后点击「对比所选配置」。支持跨节点。</p>
 {% if scenarios %}
 <p class="muted small">覆盖场景：{% for s in scenarios %}<span class="tag">{{ s.scenario_name }}</span>{% endfor %}</p>
 {% endif %}
 
 {% if configs %}
-<div class="run-pick-bar" id="config-pick-bar" data-node="{{ node.label }}">
+<div class="run-pick-bar" id="config-pick-bar" data-node="{{ node.label if node else '' }}">
   <span class="mono" data-config-count>已选 0 个配置</span>
   <button type="button" id="config-compare-btn" disabled>对比所选配置</button>
-  <span class="muted small">配置值取该节点上该配置全部有效 run 均值；不同模型不能混合对比。</span>
+  <span class="muted small">配置值取有效 run 均值；不同模型不能混合对比。</span>
 </div>
 
+{% for node_configs in configs_by_node %}
+<section class="node-block">
+<h2><span class="mono">{{ node_configs.label }}</span> <span class="muted small">{{ node_configs.configs | length }} 个配置</span></h2>
 <div class="table-wrap">
 <table class="run-table">
   <thead><tr>
@@ -46,10 +56,10 @@
     <th>suites</th><th>有效 / 总 runs</th><th>最近运行</th>
   </tr></thead>
   <tbody>
-  {% for c in configs %}
+  {% for c in node_configs.configs %}
     <tr>
       <td class="pick-col">
-        <input type="checkbox" data-config-pick value="{{ c.config_id }}"
+        <input type="checkbox" data-config-pick value="{{ c.config_id }}" data-node="{{ c.node_label or node.label }}"
                data-model-id="{{ c.model_id }}" aria-label="选择配置 {{ c.config_name }}">
       </td>
       <td class="mono">{{ c.config_name }}</td>
@@ -68,8 +78,11 @@
   </tbody>
 </table>
 </div>
+</section>
+{% endfor %}
 {% else %}
 <p class="empty">该节点暂无可对比的配置运行数据。</p>
 {% endif %}
 {% endif %}
+<script type="application/json" id="config-filter-options">{{ config_options | tojson }}</script>
 {% endblock %}

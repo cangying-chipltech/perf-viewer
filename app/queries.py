@@ -273,15 +273,32 @@ def comparison_view(conn, scenario_id: int, suite_id: int | None, mode: str,
 
 
 def runs_by_node(conn, limit: int | None = None, offset: int = 0,
-                 node_label: str | None = None) -> dict:
+                 node_label: str | None = None,
+                 execution_group: str | None = None,
+                 config_name: str | None = None) -> dict:
     """运行记录按节点分组；可按节点过滤并按导入顺序分页，供节点视角页面使用。"""
-    where = " WHERE n.label = ?" if node_label else ""
+    filters = []
+    params: list = []
+    if node_label:
+        filters.append("n.label = ?")
+        params.append(node_label)
+    if execution_group:
+        filters.append("COALESCE(r.execution_group_override, r.execution_name) = ?")
+        params.append(execution_group)
+    if config_name:
+        filters.append("cfg.name = ?")
+        params.append(config_name)
+    where = (" WHERE " + " AND ".join(filters)) if filters else ""
     total = conn.execute(
-        "SELECT COUNT(*) AS n FROM run r JOIN node n ON n.id = r.node_id" + where,
-        (node_label,) if node_label else ()).fetchone()["n"]
+        "SELECT COUNT(*) AS n FROM run r"
+        " JOIN node n ON n.id = r.node_id"
+        " JOIN config_set cfg ON cfg.id = r.config_id" + where,
+        params).fetchone()["n"]
     sql = (
         "SELECT r.id, r.started_at, r.ended_at, r.valid, r.excluded, r.backend,"
-        " r.worker_label, r.batch_id, r.scenario_id,"
+        " r.worker_label, r.batch_id, r.scenario_id, r.execution_name,"
+        " r.execution_group_override,"
+        " COALESCE(r.execution_group_override, r.execution_name) AS execution_group,"
         " r.model_id, m.name AS model_name,"
         " r.config_id, cfg.name AS config_name,"
         " r.node_id, n.label AS node_label, n.description AS node_description,"
@@ -297,7 +314,7 @@ def runs_by_node(conn, limit: int | None = None, offset: int = 0,
         " LEFT JOIN scenario s ON s.id = r.scenario_id"
         + where +
         " ORDER BY r.id DESC")
-    params: list = [node_label] if node_label else []
+    params = list(params)
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params.extend([limit, offset])
@@ -318,6 +335,119 @@ def runs_by_node(conn, limit: int | None = None, offset: int = 0,
         "nodes": sorted(nodes.values(), key=lambda n: n["label"]),
         "total": total,
     }
+
+
+def execution_groups(conn, node_label: str | None = None,
+                     config_name: str | None = None) -> list[str]:
+    filters = ["COALESCE(r.execution_group_override, r.execution_name) IS NOT NULL"]
+    params: list = []
+    if node_label:
+        filters.append("n.label = ?")
+        params.append(node_label)
+    if config_name:
+        filters.append("cfg.name = ?")
+        params.append(config_name)
+    rows = conn.execute(
+        "SELECT DISTINCT COALESCE(execution_group_override, execution_name) AS name"
+        " FROM run r JOIN node n ON n.id = r.node_id"
+        " JOIN config_set cfg ON cfg.id = r.config_id"
+        " WHERE " + " AND ".join(filters) + " ORDER BY name", params).fetchall()
+    return [r["name"] for r in rows]
+
+
+def grouped_runs(conn, node_label: str | None = None,
+                 config_name: str | None = None) -> list[dict]:
+    """归组页面的运行摘要，组名可被人工覆盖。"""
+    filters = ["COALESCE(r.execution_group_override, r.execution_name) IS NOT NULL"]
+    params: list = []
+    if node_label:
+        filters.append("n.label = ?")
+        params.append(node_label)
+    if config_name:
+        filters.append("cfg.name = ?")
+        params.append(config_name)
+    rows = conn.execute(
+        "SELECT r.id, r.started_at, r.valid, r.excluded, n.label AS node_label,"
+        " cfg.name AS config_name, r.config_id, r.model_id, m.name AS model_name,"
+        " COALESCE(r.execution_group_override, r.execution_name) AS group_name"
+        " FROM run r JOIN node n ON n.id=r.node_id JOIN config_set cfg ON cfg.id=r.config_id"
+        " JOIN model m ON m.id=r.model_id WHERE " + " AND ".join(filters) +
+        " ORDER BY r.id DESC", params).fetchall()
+    groups: dict[str, dict] = {}
+    for row in rows:
+        item = dict(row)
+        group = groups.setdefault(item["group_name"], {
+            "name": item["group_name"], "runs": [], "nodes": set(), "configs": set(),
+        })
+        group["runs"].append(item)
+        group["nodes"].add(item["node_label"])
+        group["configs"].add(item["config_name"])
+    for group in groups.values():
+        group["nodes"] = sorted(group["nodes"])
+        group["configs"] = sorted(group["configs"])
+        group["latest"] = group["runs"][0] if group["runs"] else None
+    return sorted(groups.values(), key=lambda item: item["name"])
+
+
+def grouped_runs_by_node(conn, node_label: str | None = None,
+                         config_name: str | None = None) -> list[dict]:
+    """归组记录按节点分组，页面展示结构与运行记录页一致。"""
+    groups = grouped_runs(conn, node_label, config_name)
+    nodes: dict[str, dict] = {}
+    for group in groups:
+        for run in group["runs"]:
+            node = nodes.setdefault(run["node_label"], {
+                "label": run["node_label"], "groups": {},
+            })
+            item = node["groups"].setdefault(group["name"], {
+                "name": group["name"], "runs": [], "configs": set(),
+            })
+            item["runs"].append(run)
+            item["configs"].add(run["config_name"])
+    result = []
+    for node in nodes.values():
+        groups_list = list(node["groups"].values())
+        for group in groups_list:
+            group["configs"] = sorted(group["configs"])
+        node["groups"] = sorted(groups_list, key=lambda item: item["name"])
+        node["run_count"] = sum(len(item["runs"]) for item in groups_list)
+        result.append(node)
+    return sorted(result, key=lambda item: item["label"])
+
+
+def grouped_comparison(conn, selections: list[tuple[str, str]], node_label: str | None = None,
+                       config_name: str | None = None, base: str | None = None) -> dict | None:
+    groups = {(n["label"], g["name"]): g for n in grouped_runs_by_node(conn, node_label, config_name)
+              for g in n["groups"]}
+    if len(selections) < 2 or any(pair not in groups for pair in selections):
+        return None
+    columns = []
+    run_keys = {}
+    models = set()
+    for index, (node, name) in enumerate(selections, 1):
+        group = groups[node, name]
+        key = f"{node}::{name}"
+        runs = [r for r in group["runs"] if r["valid"] and not r["excluded"]]
+        run_keys.update({r["id"]: key for r in runs})
+        models.update(r["model_name"] for r in runs)
+        columns.append({"config_id": key, "config_name": f"{node} · {name}",
+                        "label": f"G{index}", "run_count": len(runs),
+                        "configs": group["configs"],
+                        "config_ids": sorted({r["config_id"] for r in group["runs"]})})
+    ph = ",".join("?" * len(run_keys)) or "NULL"
+    rows = conn.execute(
+        "SELECT r.id AS run_id, su.key AS suite_key, su.name AS suite_name,"
+        " tc.case_key, tc.params AS case_params, tc.sort_order, cr.metrics, s.scoring"
+        " FROM run r JOIN suite su ON su.id=r.suite_id"
+        " LEFT JOIN scenario s ON s.id=r.scenario_id"
+        " JOIN case_result cr ON cr.run_id=r.id JOIN test_case tc ON tc.id=cr.case_id"
+        f" WHERE r.id IN ({ph}) ORDER BY su.key, tc.sort_order, tc.id, r.id",
+        tuple(run_keys)).fetchall()
+    epsilon = max((_scoring_epsilon(s) for s in {r["scoring"] for r in rows if r["scoring"]}),
+                  default=float(DEFAULT_SCORING["epsilon"]))
+    return {"model_name": "、".join(sorted(models)),
+            **_metric_comparison(conn, columns, base or columns[0]["config_id"], epsilon,
+                                 ((run_keys[r["run_id"]], r) for r in rows))}
 
 
 def _scoring_epsilon(raw) -> float:
@@ -498,6 +628,66 @@ def node_configs(conn, node_label: str) -> dict | None:
             "configs": configs}
 
 
+def all_node_configs(conn) -> list[dict]:
+    """所有节点上的配置覆盖，供跨节点配置选择使用。"""
+    rows = conn.execute(
+        "SELECT n.label AS node_label, cfg.id AS config_id, cfg.name AS config_name,"
+        " cfg.model_id, m.name AS model_name, COUNT(DISTINCT r.id) AS run_count,"
+        " SUM(CASE WHEN r.valid = 1 AND r.excluded = 0 THEN 1 ELSE 0 END) AS valid_run_count,"
+        " MAX(CASE WHEN r.valid = 1 AND r.excluded = 0 THEN COALESCE(r.ended_at,r.started_at) END) AS last_at"
+        " FROM run r JOIN node n ON n.id=r.node_id JOIN config_set cfg ON cfg.id=r.config_id"
+        " JOIN model m ON m.id=cfg.model_id GROUP BY n.label,cfg.id,cfg.name,cfg.model_id,m.name"
+        " ORDER BY n.label,m.name,cfg.name").fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["valid_run_count"] = int(item["valid_run_count"] or 0)
+        item["target"] = f"{item['node_label']}::{item['config_id']}"
+        result.append(item)
+    return result
+
+
+def cross_node_config_comparison(conn, targets: list[tuple[str, int]], base: str | None = None) -> dict | None:
+    targets = list(dict.fromkeys((node, int(cid)) for node, cid in targets))
+    if len(targets) < 2:
+        raise ValueError("至少选择两个配置")
+    options = {(r["node_label"], r["config_id"]): r for r in all_node_configs(conn)}
+    selected = [options[t] for t in targets if t in options]
+    if len(selected) != len(targets):
+        raise ValueError("所选配置在节点上没有运行数据")
+    if len({r["model_id"] for r in selected}) > 1:
+        raise ValueError("只能对比同一模型的配置")
+    keys = [f"{n}::{cid}" for n, cid in targets]
+    if base is not None and base not in keys:
+        raise ValueError("基线配置必须在所选配置中")
+    columns = []
+    for i, row in enumerate(selected, 1):
+        item = dict(row)
+        item.update({"config_id": f"{item['node_label']}::{item['config_id']}",
+                     "label": f"C{i}", "config_name": f"{item['node_label']} · {item['config_name']}",
+                     "run_count": item["valid_run_count"]})
+        full = conn.execute("SELECT params, deploy, fingerprint FROM config_set WHERE id = ?",
+                            (row["config_id"],)).fetchone()
+        item["params"] = json.loads(full["params"] or "{}")
+        item["deploy"] = json.loads(full["deploy"] or "{}")
+        item["fingerprint"] = full["fingerprint"]
+        columns.append(item)
+    ph = ",".join("?" * len(targets))
+    predicates = " OR ".join("(n.label = ? AND r.config_id = ?)" for _ in targets)
+    params = [v for pair in targets for v in pair]
+    rows = conn.execute(
+        "SELECT n.label AS node_label, r.config_id, su.key AS suite_key, su.name AS suite_name,"
+        " tc.case_key, tc.params AS case_params, tc.sort_order, cr.metrics, s.scoring"
+        " FROM run r JOIN node n ON n.id=r.node_id LEFT JOIN scenario s ON s.id=r.scenario_id"
+        " JOIN suite su ON su.id=r.suite_id JOIN case_result cr ON cr.run_id=r.id"
+        " JOIN test_case tc ON tc.id=cr.case_id WHERE r.valid=1 AND r.excluded=0 AND (" + predicates + ")"
+        " ORDER BY su.key,tc.sort_order,tc.id,r.id", params).fetchall()
+    epsilon = max((_scoring_epsilon(r["scoring"]) for r in rows if r["scoring"]), default=float(DEFAULT_SCORING["epsilon"]))
+    return {"model_name": selected[0]["model_name"],
+            **_metric_comparison(conn, columns, base or keys[0], epsilon,
+                                 ((f"{r['node_label']}::{r['config_id']}", r) for r in rows))}
+
+
 def node_config_comparison(conn, node_label: str,
                            config_ids: list[int],
                            base_id: int | None = None) -> dict | None:
@@ -571,9 +761,18 @@ def node_config_comparison(conn, node_label: str,
         " ORDER BY su.key, tc.sort_order, tc.id, r.id",
         (node_label, *ids)).fetchall()
 
+    for idx, cfg in enumerate(configs, start=1):
+        cfg["label"] = f"C{idx}"
+    return {"node": coverage["node"], "model_name": configs[0]["model_name"],
+            **_metric_comparison(conn, configs, base_id, epsilon,
+                                 ((r["config_id"], r) for r in rows))}
+
+
+def _metric_comparison(conn, configs, base_id, epsilon, keyed_rows):
+    """Column keys are configuration IDs or node-qualified group names."""
+    ids = [cfg["config_id"] for cfg in configs]
     cases: dict[tuple, dict] = {}
-    for row in rows:
-        cid = row["config_id"]
+    for cid, row in keyed_rows:
         try:
             params = json.loads(row["case_params"] or "{}")
         except (TypeError, json.JSONDecodeError):
@@ -594,8 +793,6 @@ def node_config_comparison(conn, node_label: str,
                 continue
             case["metrics"].setdefault(mk, {}).setdefault(cid, []).append(float(value))
 
-    for idx, cfg in enumerate(configs, start=1):
-        cfg["label"] = f"C{idx}"
     config_labels = {cfg["config_id"]: cfg["label"] for cfg in configs}
     config_names = {cfg["config_id"]: cfg["config_name"] for cfg in configs}
 
@@ -631,7 +828,7 @@ def node_config_comparison(conn, node_label: str,
                 else:
                     stat["rel"] = (stat["mean"] - base_mean) / abs(base_mean)
             rel_base_label = config_labels.get(base_cid) if base_cid else None
-            best: list[int] = []
+            best: list[int | str] = []
             tie = False
             if len(stats) >= 2:
                 compared += 1
@@ -658,9 +855,9 @@ def node_config_comparison(conn, node_label: str,
             case_views.append({**case, "metric_rows": metric_views})
 
     return {
-        "node": coverage["node"], "configs": configs,
+        "configs": configs,
         "config_labels": config_labels, "config_names": config_names,
         "cases": case_views, "wins": wins, "ties": ties,
         "compared": compared, "epsilon": epsilon,
-        "model_name": configs[0]["model_name"], "base_id": base_id,
+        "base_id": base_id,
     }

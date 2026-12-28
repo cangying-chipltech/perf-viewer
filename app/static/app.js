@@ -20,6 +20,37 @@
     }
     pvInitChart();
     pvInitPkChart();
+    const configFilter = document.getElementById("config-filter");
+    const configOptions = document.getElementById("config-filter-options");
+    if (configFilter && configOptions) {
+      try {
+        JSON.parse(configOptions.textContent || "[]").forEach(function (name) {
+          const option = document.createElement("option");
+          option.value = name;
+          option.textContent = name;
+          if (new URLSearchParams(window.location.search).get("config") === name) option.selected = true;
+          configFilter.appendChild(option);
+        });
+      } catch (_) {}
+    }
+  });
+
+  document.addEventListener("DOMContentLoaded", function () {
+    const bar = document.getElementById("group-pick-bar");
+    const btn = document.getElementById("group-compare-btn");
+    if (!bar || !btn) return;
+    const count = bar.querySelector("[data-group-count]");
+    function picks() { return Array.from(document.querySelectorAll("input[data-group-pick]:checked")); }
+    function update() { const n = picks().length; count.textContent = "已选 " + n; btn.disabled = n < 2; }
+    document.addEventListener("change", function (e) { if (e.target.matches("input[data-group-pick]")) update(); });
+    btn.addEventListener("click", function () {
+      const u = new URL("/runs/groups/compare", window.location.origin);
+      picks().forEach(function (box) { u.searchParams.append("group", box.value); });
+      if (bar.dataset.node) u.searchParams.set("node", bar.dataset.node);
+      if (bar.dataset.config) u.searchParams.set("config", bar.dataset.config);
+      window.location.href = u.toString();
+    });
+    update();
   });
 
   document.addEventListener("click", async function (e) {
@@ -337,7 +368,6 @@
     const btn = document.getElementById("config-compare-btn");
     if (!bar || !btn) return;
     const count = bar.querySelector("[data-config-count]");
-    const node = bar.dataset.node || "";
     function boxes() {
       return Array.from(document.querySelectorAll("input[data-config-pick]"));
     }
@@ -363,9 +393,10 @@
     btn.addEventListener("click", function () {
       const sel = selected();
       if (sel.length < 2) return;
-      const url = new URL("/runs/configs/compare", window.location.origin);
-      url.searchParams.set("node", node);
-      sel.forEach(function (b) { url.searchParams.append("config", b.value); });
+       const url = new URL("/runs/configs/compare-cross", window.location.origin);
+       sel.forEach(function (b) {
+         url.searchParams.append("target", (b.dataset.node || bar.dataset.node) + "::" + b.value);
+       });
       window.location.href = url.toString();
     });
     update();

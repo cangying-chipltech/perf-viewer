@@ -5,8 +5,8 @@
     <th class="mono">{% if c.label %}{{ c.label }} · {% endif %}{{ c.name }}</th>{% endfor %}</tr></thead>
   <tbody>
   {% for row in compare.params %}
-    <tr><td class="source-cell small muted">{{ row.source }}</td><th class="mono">{{ row.key }}</th>{% for c in compare.configs %}
-      <td class="mono" title="{{ row.val[c.id] | tojson }}">{{ row.val[c.id] | short }}</td>{% endfor %}</tr>
+    <tr{% if row.val.values() | map('string') | unique | list | length > 1 %} class="config-diff-row"{% endif %}><td class="source-cell small muted">{{ row.source }}</td><th class="mono">{{ row.key }}</th>{% for c in compare.configs %}
+      <td class="mono{% if row.val.values() | map('string') | unique | list | length > 1 %} config-diff-cell{% endif %}" title="{{ row.val[c.id] | tojson }}">{{ row.val[c.id] | short }}</td>{% endfor %}</tr>
   {% endfor %}
   </tbody>
 </table>

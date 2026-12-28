@@ -115,6 +115,25 @@ class ExcludeBody(BaseModel):
     reason: str = ""
 
 
+class ExecutionGroupBody(BaseModel):
+    execution_group_override: str | None = None
+
+
+@router.post("/runs/{run_id}/execution-group")
+def api_set_execution_group(run_id: int, body: ExecutionGroupBody):
+    """设置或清除运行记录的人工归组覆盖，不改变运行幂等签名。"""
+    value = body.execution_group_override.strip() if body.execution_group_override else None
+    with get_db() as conn:
+        run = conn.execute("SELECT id FROM run WHERE id = ?", (run_id,)).fetchone()
+        if not run:
+            raise HTTPException(404, "run 不存在")
+        conn.execute(
+            "UPDATE run SET execution_group_override = ? WHERE id = ?",
+            (value or None, run_id),
+        )
+    return {"ok": True, "run_id": run_id, "execution_group_override": value or None}
+
+
 @router.post("/runs/{run_id}/exclude")
 def api_exclude_run(run_id: int, body: ExcludeBody):
     with get_db() as conn:

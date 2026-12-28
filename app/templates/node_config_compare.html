@@ -1,30 +1,46 @@
 {% extends "base.html" %}
-{% block title %}{{ cmp.node.label }} · 配置对比 · perf-viewer{% endblock %}
+{% block title %}{% if filters is defined %}归组对比{% elif cross_node is defined %}跨节点配置对比{% else %}节点配置对比{% endif %} · perf-viewer{% endblock %}
 {% block content %}
+{% set grouped = filters is defined %}
+{% set cross = cross_node|default(false) %}
+{% set kind = '归组' if grouped else '配置' %}
+{% block comparison_header %}
 <p class="crumb"><a href="/">模型</a> / <a href="/runs">运行结果</a> /
-  <a href="/runs/configs?node={{ cmp.node.label | urlencode }}">节点配置</a> / 配置对比</p>
+  {% if cross_node|default(false) %}<a href="/runs/configs">配置选择</a> / 跨节点配置对比</p>
+<h1>跨节点配置对比</h1>
+  {% else %}<a href="/runs/configs?node={{ cmp.node.label | urlencode }}">节点配置</a> / 配置对比</p>
 <h1>节点 <span class="mono">{{ cmp.node.label }}</span> · 配置对比</h1>
+  {% endif %}
 <p class="drill-nav">
-  <a class="link-btn" href="/runs/configs?node={{ cmp.node.label | urlencode }}">← 重新选择配置</a>
+  <a class="link-btn" href="/runs/configs{% if not cross_node|default(false) %}?node={{ cmp.node.label | urlencode }}{% endif %}">← 重新选择配置</a>
   <a class="link-btn" href="/runs">返回节点运行</a>
+  <a class="link-btn" href="/runs/groups">归组记录</a>
 </p>
+{% endblock %}
 
 <p class="muted small">
-  模型 {{ cmp.model_name }} · 共 {{ cmp.configs | length }} 个配置参与对比。
+  {% if cmp.model_name %}模型 {{ cmp.model_name }} · {% endif %}共 {{ cmp.configs | length }} 个{{ kind }}参与对比。
 </p>
 
-<form method="get" action="/runs/configs/compare" class="inline-form baseline-form">
+<form method="get" action="{{ '/runs/groups/compare' if grouped else ('/runs/configs/compare-cross' if cross else '/runs/configs/compare') }}" class="inline-form baseline-form">
+  {% if grouped %}
+  {% for key, value in filters.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+  {% for cfg in cmp.configs %}<input type="hidden" name="group" value="{{ cfg.config_id }}">{% endfor %}
+  {% elif cross %}
+  {% for cfg in cmp.configs %}<input type="hidden" name="target" value="{{ cfg.config_id }}">{% endfor %}
+  {% else %}
   <input type="hidden" name="node" value="{{ cmp.node.label }}">
   {% for cfg in cmp.configs %}<input type="hidden" name="config" value="{{ cfg.config_id }}">{% endfor %}
-  <label>基线配置
+  {% endif %}
+  <label>基线{{ kind }}
     <select name="base">
       {% for cfg in cmp.configs %}
-      <option value="{{ cfg.config_id }}" {% if cfg.config_id == cmp.base_id %}selected{% endif %}>{{ cfg.label }} · {{ cfg.config_name }}</option>
+       <option value="{{ cfg.config_id }}" {% if cfg.config_id == cmp.base_id %}selected{% endif %}>{{ cfg.label }} · {{ cfg.config_name }}</option>
       {% endfor %}
     </select>
   </label>
   <button type="submit">应用基线</button>
-  <span class="muted small">百分比差值与「基准」标记以此配置为参照。</span>
+  <span class="muted small">百分比差值与「基准」标记以此{{ kind }}为参照。</span>
 </form>
 
 {% if cmp.compared %}
@@ -34,15 +50,19 @@
   <span class="muted small">（ε={{ cmp.epsilon }} 内记持平；{% for cfg in cmp.configs %}<span class="mono">{{ cfg.label }}</span> = {{ cfg.config_name }}{% if not loop.last %}，{% endif %}{% endfor %}）</span>
 </p>
 {% else %}
-<p class="notice">所选场景在该节点没有可共同比较的指标数据。</p>
+<p class="notice">{{ '所选归组' if grouped else '所选场景在该节点' }}没有可共同比较的指标数据。</p>
 {% endif %}
 
 {% if cmp.param_diff %}
 {% include "partials/config_diff.html" %}
 {% endif %}
 
-<h2>逐 case 配置对比</h2>
+<h2>逐 case {{ kind }}对比</h2>
+{% if grouped %}
+<p class="muted small">单元格为该节点归组内有效 run 的均值，n 为样本数。仅套件、case 和参数一致时对齐。百分比相对基线归组（默认 G1，缺失时取首个有数据的归组），正值表示数值更大。</p>
+{% else %}
 <p class="muted small">单元格为该配置在该节点全部有效 run 的均值，括号内为 run 数；同一配置跨所选场景合并。仅同一 case 参数完全一致时对齐。百分比为相对基线配置（默认 C1，可切换，缺失时取首个有数据的配置）的差值，正值表示数值更大。</p>
+{% endif %}
 {% if not cmp.cases %}
 <p class="empty">暂无可比数据。</p>
 {% else %}
@@ -70,6 +90,8 @@
     <th>
       <span class="mono">{{ cfg.label }}</span>
       {% if cfg.config_id == cmp.base_id %}<span class="badge">基线</span>{% endif %}
+      {% if grouped %}<div class="small">{{ cfg.config_name }}</div>
+      <div class="muted small">配置：{{ cfg.configs | join('、') }}</div>{% endif %}
       <div class="muted small">{{ cfg.run_count }} runs{% if cfg.scenario_names %} · {{ cfg.scenario_names | join('、') }}{% endif %}</div>
     </th>
     {% endfor %}

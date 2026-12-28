@@ -162,6 +162,27 @@ def validate_manifest(manifest: dict) -> dict:
     return manifest
 
 
+def _execution_name_override(manifest: dict) -> str | None:
+    """读取可选的人工执行名覆盖，不参与 run 幂等签名。"""
+    config = manifest.get("config") if isinstance(manifest.get("config"), dict) else {}
+    for value in (
+        manifest.get("execution_group_override"),
+        config.get("execution_group_override"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _apply_execution_name_override(conn, run_id: int, override: str | None) -> None:
+    """更新人工归组覆盖；覆盖字段不参与幂等签名。"""
+    if override:
+        conn.execute(
+            "UPDATE run SET execution_group_override = ? WHERE id = ?",
+            (override, run_id),
+        )
+
+
 def _kind_of(path: Path) -> str:
     return kind_of_suffix(path.suffix)
 
@@ -329,6 +350,7 @@ def import_runs(root: Path, manifest: dict, source: str = "", dry_run: bool = Fa
             batch_dir = config.ARTIFACTS_DIR / str(batch_id)
 
         scenario_id = manifest.get("scenario_id")
+        execution_name_override = _execution_name_override(manifest)
         scenario_model_id = None
         if scenario_id is not None:
             row = conn.execute("SELECT * FROM scenario WHERE id = ?", (scenario_id,)).fetchone()
@@ -371,6 +393,7 @@ def import_runs(root: Path, manifest: dict, source: str = "", dry_run: bool = Fa
                 if dup is not None:
                     merged = 0
                     if not dry_run:
+                        _apply_execution_name_override(conn, dup["id"], execution_name_override)
                         merged = _merge_duplicate_run(
                             conn, batch_dir, root, dup["id"], run, manifest, seen_files, report)
                     conn.execute("RELEASE SAVEPOINT run_sp")
@@ -426,13 +449,13 @@ def import_runs(root: Path, manifest: dict, source: str = "", dry_run: bool = Fa
                 batch_dir.mkdir(parents=True, exist_ok=True)
                 cur = conn.execute(
                     "INSERT INTO run(model_id, config_id, node_id, suite_id, backend, started_at,"
-                    " ended_at, worker_label, valid, excluded, manifest, artifacts_dir, batch_id,"
-                    " signature, scenario_id)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     " ended_at, worker_label, valid, excluded, manifest, artifacts_dir, batch_id,"
+                     " signature, scenario_id, config_note, execution_name, execution_group_override)"
+                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (model["id"], cfg["id"], node["id"], suite["id"], run.backend,
-                     run.started_at, run.ended_at, run.worker_label, int(run.valid), 0,
-                     json.dumps(run_meta, ensure_ascii=False), str(batch_dir), batch_id, sig,
-                     scenario_id),
+                      run.started_at, run.ended_at, run.worker_label, int(run.valid), 0,
+                      json.dumps(run_meta, ensure_ascii=False), str(batch_dir), batch_id, sig,
+                      scenario_id, run.config_name, run.config_name, execution_name_override),
                 )
                 run_id = cur.lastrowid
                 for case_row, case in case_ids:

@@ -58,6 +58,61 @@ def test_runs_page_filters_by_node_then_paginates(client, monkeypatch):
     assert client.get("/runs?node=nope").status_code == 404
 
 
+def test_runs_page_config_options_follow_node(client):
+    with get_db() as conn:
+        _seed(conn)
+    html = client.get("/runs?node=node-A").text
+    assert 'value="cfg-a"' in html
+    assert 'value="cfg-b"' in html
+
+
+def test_group_page_keeps_filters_and_allows_group_compare(client):
+    with get_db() as conn:
+        r1, r2, _ = _seed(conn)
+        conn.execute("UPDATE run SET execution_name = ? WHERE id = ?", ("group-a", r1))
+        conn.execute("UPDATE run SET execution_name = ? WHERE id = ?", ("group-b", r2))
+    html = client.get("/runs/groups?node=node-A&config=cfg-a").text
+    assert html.count('data-group-pick') == 1
+    assert 'value="node-A::group-a"' in html
+    assert 'value="node-A::group-b"' not in html
+    compare = client.get(
+        "/runs/groups/compare?node=node-A&config=cfg-a&group=node-A%3A%3Agroup-a&group=node-A%3A%3Agroup-b"
+    )
+    assert compare.status_code == 404
+    compare = client.get(
+        "/runs/groups/compare?group=node-A%3A%3Agroup-a&group=node-B%3A%3Agroup-b"
+    )
+    assert compare.status_code == 200
+    assert "归组对比" in compare.text
+
+
+def test_group_page_expands_by_node(client):
+    with get_db() as conn:
+        _seed(conn)
+        conn.execute("UPDATE run SET execution_name = ? WHERE id IN (1, 3)", ("group-a",))
+        conn.execute("UPDATE run SET execution_name = ? WHERE id = 2", ("group-b",))
+    html = client.get("/runs/groups").text
+    assert html.count("class=\"node-block\"") == 2
+    assert "node-A" in html
+    assert "node-B" in html
+
+
+def test_group_compare_shows_config_diff(client):
+    with get_db() as conn:
+        r1, r2, _ = _seed(conn)
+        conn.execute("UPDATE run SET execution_name = ? WHERE id = ?", ("group-a", r1))
+        conn.execute("UPDATE run SET execution_name = ? WHERE id = ?", ("group-b", r2))
+    response = client.get(
+        "/runs/groups/compare?group=node-A%3A%3Agroup-a&group=node-B%3A%3Agroup-b"
+    )
+    assert response.status_code == 200
+    assert "配置差异" in response.text
+    assert '<th class="mono">v</th>' in response.text
+    html = client.get("/runs?node=node-B").text
+    assert 'value="cfg-a"' not in html
+    assert 'value="cfg-b"' in html
+
+
 def test_run_compare_marks_better_metric(client):
     with get_db() as conn:
         r1, r2, _ = _seed(conn)

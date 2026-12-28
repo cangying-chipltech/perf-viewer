@@ -37,6 +37,31 @@ class TestHealthAndRead:
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
 
+    def test_existing_runs_get_config_name_as_execution_name(self, client):
+        with get_db() as conn:
+            conn.execute(
+                "INSERT INTO model(name) VALUES(?)", ("m",))
+            model = conn.execute("SELECT id FROM model WHERE name = 'm'").fetchone()
+            conn.execute(
+                "INSERT INTO config_set(model_id, name, params, fingerprint) VALUES(?,?,?,?)",
+                (model["id"], "legacy-execution", "{}", "legacy-fp"),
+            )
+            cfg = conn.execute("SELECT id FROM config_set WHERE name = 'legacy-execution'").fetchone()
+            conn.execute("INSERT INTO node(label) VALUES(?)", ("n",))
+            node = conn.execute("SELECT id FROM node WHERE label = 'n'").fetchone()
+            conn.execute("INSERT INTO suite(key, name) VALUES(?,?)", ("s", "s"))
+            suite = conn.execute("SELECT id FROM suite WHERE key = 's'").fetchone()
+            conn.execute(
+                "INSERT INTO run(model_id, config_id, node_id, suite_id, backend) VALUES(?,?,?,?,?)",
+                (model["id"], cfg["id"], node["id"], suite["id"], "test"),
+            )
+            conn.execute("PRAGMA user_version = 13")
+        from app.db import init_db
+        init_db()
+        with get_db() as conn:
+            row = conn.execute("SELECT execution_name FROM run").fetchone()
+            assert row["execution_name"] == "legacy-execution"
+
     def test_models_empty(self, client):
         assert client.get("/api/models").json() == {"models": []}
 
@@ -120,6 +145,73 @@ class TestImportApi:
         assert import_csv(client).json()["status"] == "ok"
         resp = import_csv(client)
         assert all(r["status"] == "duplicate" for r in resp.json()["runs"])
+
+    def test_config_name_is_execution_name_and_duplicate_is_idempotent(self, client):
+        manifest = dict(CSV_MANIFEST)
+        manifest["config"] = {"name": "execution-a", "params": {"tp": 8}}
+        assert import_csv(client, manifest=manifest).json()["status"] == "ok"
+        with get_db() as conn:
+            runs = conn.execute(
+                "SELECT execution_name, config_note, execution_group_override FROM run"
+            ).fetchall()
+            assert {r["execution_name"] for r in runs} == {"execution-a"}
+            assert {r["config_note"] for r in runs} == {"execution-a"}
+            assert {r["execution_group_override"] for r in runs} == {None}
+
+        manifest["config"] = {"name": "renamed-but-same-fingerprint", "params": {"tp": 8}}
+        resp = import_csv(client, manifest=manifest)
+        assert all(r["status"] == "duplicate" for r in resp.json()["runs"])
+        with get_db() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM config_set").fetchone()[0] == 1
+            assert {r["execution_name"] for r in conn.execute(
+                "SELECT execution_name FROM run").fetchall()} == {"execution-a"}
+
+    def test_execution_name_override_does_not_change_idempotency(self, client):
+        manifest = dict(CSV_MANIFEST)
+        manifest["config"] = {"name": "execution-a", "params": {"tp": 8}}
+        manifest["execution_group_override"] = "manual-group"
+        first = import_csv(client, manifest=manifest).json()
+        assert first["status"] == "ok"
+        with get_db() as conn:
+            assert {r["execution_name"] for r in conn.execute(
+                "SELECT execution_name FROM run").fetchall()} == {"execution-a"}
+            assert {r["execution_group_override"] for r in conn.execute(
+                "SELECT execution_group_override FROM run").fetchall()} == {"manual-group"}
+
+        manifest["execution_group_override"] = "different-manual-group"
+        second = import_csv(client, manifest=manifest).json()
+        assert all(r["status"] == "duplicate" for r in second["runs"])
+        with get_db() as conn:
+            assert {r["execution_name"] for r in conn.execute(
+                "SELECT execution_name FROM run").fetchall()} == {"execution-a"}
+            assert {r["execution_group_override"] for r in conn.execute(
+                "SELECT execution_group_override FROM run").fetchall()} == {"different-manual-group"}
+
+    def test_execution_group_override_endpoint(self, client):
+        assert import_csv(client).json()["status"] == "ok"
+        resp = client.post(
+            "/api/runs/1/execution-group",
+            json={"execution_group_override": "manual-group"},
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert resp.status_code == 200
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT execution_name, execution_group_override, signature FROM run WHERE id = 1"
+            ).fetchone()
+            assert row["execution_name"] == "tp8"
+            assert row["execution_group_override"] == "manual-group"
+            assert row["signature"]
+        resp = client.post(
+            "/api/runs/1/execution-group",
+            json={"execution_group_override": None},
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert resp.status_code == 200
+        with get_db() as conn:
+            assert conn.execute(
+                "SELECT execution_group_override FROM run WHERE id = 1"
+            ).fetchone()[0] is None
 
     def test_evil_zip_rejected(self, client):
         buf = io.BytesIO()

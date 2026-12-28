@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}归组记录 · perf-viewer{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/">模型</a> / <a href="/runs">运行结果</a> / 归组记录</p>
+<h1>归组记录</h1>
+<p class="drill-nav"><a class="link-btn" href="/runs">运行记录 →</a>
+  <a class="link-btn" href="/runs/configs">配置对比 →</a></p>
+<form method="get" action="/runs/groups" class="inline-form node-select-form">
+  <label>节点<select name="node"><option value="">全部节点</option>{% for n in node_options %}<option value="{{ n.label }}" {% if n.label == selected_node %}selected{% endif %}>{{ n.label }}</option>{% endfor %}</select></label>
+  <label>配置<select name="config"><option value="">全部配置</option>{% for name in config_options %}<option value="{{ name }}" {% if name == selected_config %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+  <button type="submit">筛选</button><a class="link-btn" href="/runs/groups">清除筛选</a>
+</form>
+<div class="run-pick-bar" id="group-pick-bar" data-node="{{ selected_node or '' }}" data-config="{{ selected_config or '' }}">
+  <span class="mono" data-group-count>已选 0 个归组</span><button type="button" id="group-compare-btn" disabled>对比所选归组</button>
+  <span class="muted small">按节点和归组聚合运行，可跨节点选择归组。</span>
+</div>
+{% if not groups_by_node %}<p class="empty">暂无归组记录</p>{% endif %}
+{% for node in groups_by_node %}
+<section class="node-block">
+  <h2><span class="mono">{{ node.label }}</span> <span class="muted small">{{ node.run_count }} 条运行 · {{ node.groups | length }} 个归组</span></h2>
+  <div class="table-wrap"><table class="run-table"><thead><tr><th>选择</th><th>归组</th><th>runs</th><th>配置</th><th>运行记录</th></tr></thead><tbody>
+  {% for item in node.groups %}<tr><td><input type="checkbox" data-group-pick value="{{ node.label }}::{{ item.name }}"></td><td class="mono">{{ item.name }}</td><td>{{ item.runs | length }}</td><td>{{ item.configs | join('、') }}</td><td>{% for run in item.runs %}<a href="/runs/{{ run.id }}">#{{ run.id }}</a>{% if not loop.last %}、{% endif %}{% endfor %}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endfor %}
+{% endblock %}

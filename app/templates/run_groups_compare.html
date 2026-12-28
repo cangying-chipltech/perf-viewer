@@ -1,0 +1,12 @@
+{% extends "node_config_compare.html" %}
+{% block title %}归组对比 · perf-viewer{% endblock %}
+{% block comparison_header %}
+{% set back = '/runs/groups' ~ (('?' ~ (filters | urlencode)) if filters else '') %}
+<p class="crumb"><a href="/">模型</a> / <a href="/runs">运行结果</a> /
+  <a href="{{ back }}">归组记录</a> / 归组对比</p>
+<h1>归组对比</h1>
+<p class="drill-nav">
+  <a class="link-btn" href="{{ back }}">← 重新选择归组</a>
+  <a class="link-btn" href="/runs">返回节点运行</a>
+</p>
+{% endblock %}

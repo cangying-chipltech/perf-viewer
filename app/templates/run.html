@@ -16,7 +16,18 @@
   <tr><th>时间</th><td>{{ run.started_at or '—' }} → {{ run.ended_at or '—' }}</td></tr>
   <tr><th>worker</th><td>{{ run.worker_label or '—' }}</td></tr>
   <tr><th>batch</th><td>{{ run.batch_id or '—' }}</td></tr>
+  <tr><th>执行名</th><td class="mono">{{ run.execution_name or '—' }}</td></tr>
+  <tr><th>当前归组</th><td class="mono">{{ run.execution_group_override or run.execution_name or '—' }}</td></tr>
 </table>
+
+<form data-api="/api/runs/{{ run.id }}/execution-group" data-method="POST" class="inline-form">
+  <label>手工归组
+    <input name="execution_group_override" value="{{ run.execution_group_override or '' }}"
+           placeholder="留空恢复使用执行名" size="36">
+  </label>
+  <button type="submit">保存归组</button>
+  <span class="muted small">仅影响归组，不修改执行名和幂等判断</span>
+</form>
 
 <form data-api="/api/runs/{{ run.id }}/exclude" data-method="POST" class="inline-form">
   {% if run.excluded %}

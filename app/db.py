@@ -4,7 +4,7 @@ from pathlib import Path
 
 from . import config
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 14
 
 MIGRATIONS: dict[int, list[str]] = {
     2: [
@@ -28,6 +28,22 @@ MIGRATIONS: dict[int, list[str]] = {
     ],
     8: [],
     9: [],
+    10: [
+        "ALTER TABLE run ADD COLUMN config_note TEXT",
+    ],
+    11: [
+        "ALTER TABLE run ADD COLUMN execution_name TEXT",
+    ],
+    12: [
+        "ALTER TABLE run ADD COLUMN execution_id TEXT",
+    ],
+    13: [
+        "ALTER TABLE run ADD COLUMN execution_group_override TEXT",
+    ],
+    14: [
+        "UPDATE run SET execution_name = (SELECT name FROM config_set WHERE config_set.id = run.config_id)"
+        " WHERE execution_name IS NULL OR trim(execution_name) = ''",
+    ],
 }
 
 
