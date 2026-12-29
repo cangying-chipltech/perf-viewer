@@ -34,6 +34,31 @@ def test_estimates_rejected(client):
         'status': 'complete', 'source': 'evalscope_estimate'}}).status_code == 400
 
 
+def test_endpoint_map_round_trip(client):
+    endpoint = 'http://127.0.0.1:8000/v1'
+    case = {'metrics': {RATE: 6861 / 10134, TOTAL: 66.5608}, 'spec_decode': {
+        'scope': 'cluster', 'status': 'complete', 'nodes': {
+            endpoint: {'accepted': 6861.0, 'draft': 10134.0, 'rate': 6861 / 10134}}}}
+    assert upload(client, case).json()['runs'][0]['status'] == 'would-import'
+    assert upload(client, case, False).json()['runs'][0]['status'] == 'imported'
+    row = client.get('/api/runs/1').json()['case_results'][0]
+    assert row['metrics'][RATE] == 6861 / 10134
+    assert type(row['metrics'][ACCEPTED]) is int and type(row['metrics'][DRAFT]) is int
+    assert row['spec_decode']['nodes'] == [{'node': endpoint, 'accepted_tokens': 6861,
+        'draft_tokens': 10134, 'acceptance_rate': 6861 / 10134, 'status': 'complete'}]
+    assert endpoint in client.get('/runs/1').text
+    assert upload(client, case).json()['runs'][0]['status'] == 'duplicate'
+
+
+def test_endpoint_map_partial_counts(client):
+    case = {'metrics': {RATE: .8}, 'spec_decode': {'status': 'complete', 'nodes': {
+        'a': {'accepted': 8., 'draft': 10.}, 'b': {'accepted': 1.5, 'draft': 3.}}}}
+    assert upload(client, case, False).status_code == 200
+    row = client.get('/api/runs/1').json()['case_results'][0]
+    assert row['spec_decode']['status'] == 'incomplete'
+    assert RATE not in row['metrics']
+
+
 def test_cluster_round_trip(client):
     case = {'metrics': {TOTAL: 12580.32, RATE: .8653, LENGTH: 2.4, 'other': 1},
             'spec_decode': {'source': 'prometheus_delta', 'scope': 'cluster',

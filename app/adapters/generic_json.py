@@ -31,6 +31,29 @@ def _count(value):
     return type(value) is int and value >= 0
 
 
+def _node_rows(nodes):
+    if isinstance(nodes, list):
+        return nodes
+    if not isinstance(nodes, dict):
+        raise AdapterError('spec_decode.nodes 必须是数组或以节点地址为键的对象')
+    rows = []
+    for name, values in sorted(nodes.items()):
+        if not isinstance(values, dict) or values.get('node', name) != name:
+            raise AdapterError('spec_decode.nodes 节点明细无效或名称不一致')
+        row = dict(values, node=name)
+        for alias, key in (('accepted', 'accepted_tokens'), ('draft', 'draft_tokens'),
+                           ('rate', 'acceptance_rate')):
+            if alias in row:
+                if key in row and row[key] != row[alias]:
+                    raise AdapterError(f'spec_decode.nodes 的 {alias} 与 {key} 不一致')
+                row[key] = row.pop(alias)
+            value = row.get(key)
+            if key != 'acceptance_rate' and isinstance(value, float) and value.is_integer():
+                row[key] = int(value)
+        rows.append(row)
+    return rows
+
+
 def _spec_decode(spec, metrics):
     if not isinstance(spec, dict) or spec.get('status') not in (
             'complete', 'incomplete', 'no_targets', 'no_drafts'):
@@ -38,9 +61,9 @@ def _spec_decode(spec, metrics):
     source = spec.get('source', '')
     if not isinstance(source, str) or 'evalscope' in source.lower() or 'estimat' in source.lower():
         raise AdapterError('spec_decode 仅接受实测数据，不能使用 EvalScope 估算值')
-    nodes = spec.get('nodes', [])
-    if not isinstance(nodes, list):
-        raise AdapterError('spec_decode.nodes 必须是数组')
+    nodes = _node_rows(spec.get('nodes', []))
+    if 'nodes' in spec:
+        spec['nodes'] = nodes
     seen = set()
     accepted = drafts = collected = 0
     for row in nodes:

@@ -5,7 +5,7 @@ from contextlib import closing
 from app.backfill import backfill, infer_metrics
 from app.db import get_db
 from app.importer import import_runs, refresh_run_signatures
-from app.normalize import ESTIMATE, RATE, TOTAL
+from app.normalize import ACCEPTED, DRAFT, ESTIMATE, LENGTH, RATE, TOTAL
 
 
 SUMMARY = '''│ Output Throughput (tok/s) │ 117.55 │
@@ -63,3 +63,20 @@ def test_guidellm(tmp_path):
                                 '| Total Tokens | Per Sec |\n| concurrent | 1 | 1 | 0.1 | 37.6 | 36.7 | 74.3 |')
     result = infer_metrics({'out_tps': 36.726987}, [('a', 2)], tmp_path)
     assert set(result) == {TOTAL} and result[TOTAL]['value'] == 74.3
+
+
+def test_prometheus_delta(tmp_path):
+    (tmp_path / 'before.prom').write_text(
+        'vllm:spec_decode_num_drafts_total 10\n'
+        'vllm:spec_decode_num_draft_tokens_total 100\n'
+        'vllm:spec_decode_num_accepted_tokens_total 60\n')
+    (tmp_path / 'after.prom').write_text(
+        'vllm:spec_decode_num_drafts_total 30\n'
+        'vllm:spec_decode_num_draft_tokens_total 300\n'
+        'vllm:spec_decode_num_accepted_tokens_total 180\n')
+    from app.backfill import infer_prom_metrics
+    values = infer_prom_metrics({}, [('before', 'before.prom', 1), ('after', 'after.prom', 2)], tmp_path)
+    assert values[RATE]['value'] == .6
+    assert values[ACCEPTED]['value'] == 120
+    assert values[DRAFT]['value'] == 200
+    assert values[LENGTH]['value'] == 6
